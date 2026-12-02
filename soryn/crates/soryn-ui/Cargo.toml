@@ -9,6 +9,10 @@ authors.workspace = true
 [dependencies]
 thiserror.workspace = true
 serde_json.workspace = true
+# The stage-1 assembly registers the owning crates' capabilities: soryn-ai
+# owns search.query, soryn-native owns the kernel capabilities.
+soryn-ai = { path = "../soryn-ai" }
+soryn-native = { path = "../soryn-native" }
 soryn-core = { path = "../soryn-core" }
 iced.workspace = true
 wgpu.workspace = true

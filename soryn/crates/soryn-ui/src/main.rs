@@ -26,7 +26,7 @@ fn main() -> ExitCode {
 
 fn gui_main() -> iced::Result {
     let backend = CoreBackend::new(
-        core_bridge::stage0_registry(),
+        core_bridge::stage1_registry(Arc::new(soryn_ai::SearchService::new())),
         Arc::new(soryn_core::FallbackPlanner),
         Principal::new("soryn.shell"),
     );

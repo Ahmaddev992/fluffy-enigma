@@ -59,6 +59,43 @@ Decision: `chunk_hash64()` production dispatch stays on the scalar path
 additive). Reopening condition: an AVX-512 build can use `VPMULLQ`
 (64x64 lane multiply) and should be re-gated before shipping.
 
+## D4: copy-path measurement — which kernels consume payloads via shm rings
+
+Deliverable D4 acceptance evidence (stage-1 spec): adoption is
+profiler-driven. The instrument compares, per kernel workload, the same
+kernel run on (a) an owned byte buffer copied out of a ring frame through
+the FFI boundary and (b) the same frame consumed in place via
+`RingConsumer::read_in_place` (zero-copy). Copy cost is the difference;
+adopt the ring only where the copy is a real fraction of the kernel.
+
+Instrument: `cargo bench -p soryn-native --bench copy_path` (release
+profile; 400 samples per cell, medians reported; 256 KiB payload for the
+byte workloads, 64 KiB f32 corpus for dot_f32; ring frame header
+excluded from the measured kernel slice). Two back-to-back runs on the
+same job:
+
+| workload    | kernel µs (run1 / run2) | copy-only µs | copy+FFI µs    | in-place µs    | saving | verdict |
+|-------------|-------------------------|--------------|----------------|----------------|--------|---------|
+| scan_tokens | 305.95 / 319.69         | 5.90         | 313.35 / 326.39 | 306.73 / 319.80 | 2.1%   | keep plain FFI |
+| chunk_hash  | 12.99 / 12.98          | 6.07 / 5.91  | 18.89 / 18.86  | 13.03 / 13.02  | 31.0%  | adopt shm ring |
+| dot_f32     | 12.20 / 12.20          | 5.90 / 5.89  | 18.05 / 18.04  | 12.22 / 12.23  | 32.3%  | adopt shm ring |
+
+The copy is a fixed ~6 µs per handoff. Against a 306 µs kernel it is
+noise (2%, within wall-clock drift — the same instability that makes
+wall clock context rather than gate in the D2 record); against the ~13 µs
+kernels it is a third of the end-to-end latency.
+
+Decision (binding for payload producers):
+
+- `native.scan_tokens` — payloads may stay on plain FFI (owned buffers);
+  ring transport is allowed but buys ~2%.
+- `native.chunk_hash64` and `native.dot_f32` — deliver payloads through
+  the shm ring (`{"ring": name}` input) and consume in place; the copy
+  path costs ~31-32% more end to end.
+
+Re-run before changing payload sizes: the copy is size-dependent while
+the kernel cost is workload-dependent, so the crossover moves with both.
+
 ## Bitwise-identity fixes found while building the harness
 
 Recorded for future kernel authors (each is invisible until a specific

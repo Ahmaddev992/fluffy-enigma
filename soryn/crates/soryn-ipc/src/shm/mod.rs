@@ -36,8 +36,8 @@ pub use mapping::ShmMapping;
 
 use crate::abi::IpcError;
 use layout::{
-    frame_size, is_end_mark, read_header, read_record, round_capacity, skip_end_mark,
-    write_init_header, write_record, HEADER_SIZE, MIN_FRAME,
+    frame_size, is_end_mark, read_frame_header, read_header, read_record, round_capacity,
+    skip_end_mark, write_init_header, write_record, HEADER_SIZE, MIN_FRAME,
 };
 
 /// Default stream MTU (maximum record payload bytes) for channels opened
@@ -504,6 +504,113 @@ impl RingConsumer {
             }));
         }
     }
+
+    /// Dequeue one record **in place**: the payload is borrowed from the
+    /// mapping and never copied — the zero-copy path the D4 copy-path
+    /// measurements adopt for workloads where the copy is the bottleneck.
+    ///
+    /// Stale-generation and framing rules are [`RingConsumer::read`]'s
+    /// exactly. The frame must be [`ZeroCopyFrame::commit`]ted to consume
+    /// it; dropping it un-committed leaves the record in place, readable
+    /// again. While the frame lives, the consumer is frozen (the borrow
+    /// enforces SPSC single-reader); the producer cannot overwrite the
+    /// frame because `consumer_pos` has not advanced.
+    pub fn read_in_place(&self) -> Result<Option<ZeroCopyFrame<'_>>, IpcError> {
+        let current = self.ring.generation();
+        if current != self.attached_generation {
+            return Err(IpcError::StaleGeneration {
+                attached: self.attached_generation,
+                current,
+            });
+        }
+
+        loop {
+            let producer_pos = self.ring.a_producer_pos().load(Ordering::Acquire);
+            let consumer_pos = self.ring.a_consumer_pos().load(Ordering::Relaxed);
+            if consumer_pos == producer_pos {
+                return Ok(None);
+            }
+
+            let storage = self.ring.storage();
+            if is_end_mark(storage, consumer_pos) {
+                // Wrap mark: skip the dead tail and continue at index 0.
+                let tail = skip_end_mark(storage, consumer_pos);
+                self.ring
+                    .a_consumer_pos()
+                    .store(consumer_pos + tail, Ordering::Release);
+                continue;
+            }
+
+            let (consumed, schema, payload_len) = read_frame_header(storage, consumer_pos)?;
+            let capacity = self.ring.capacity();
+            let payload_offset = (consumer_pos % capacity) as usize + 8;
+            return Ok(Some(ZeroCopyFrame {
+                ring: &self.ring,
+                start: consumer_pos,
+                consumed,
+                schema,
+                payload_offset,
+                payload_len,
+            }));
+        }
+    }
+}
+
+/// One record read in place: schema id plus a borrow of the payload
+/// bytes, straight from the ring's mapping — no copy.
+///
+/// Borrow ties the frame to the consumer (`SPSC`: one reader at a time).
+/// Consume with [`ZeroCopyFrame::commit`]; drop to leave the record in
+/// place for a re-read. The borrow is safe because the producer can never
+/// write into a frame the consumer has not committed (`consumer_pos` has
+/// not advanced), and the control plane re-arms a ring only after the
+/// consumer side is gone — a mid-frame re-arm would be an SPSC contract
+/// violation, the very race the generation stamp exists to catch.
+pub struct ZeroCopyFrame<'a> {
+    ring: &'a RingCore,
+    /// Monotonic position the frame was read at.
+    start: u64,
+    /// Total frame bytes — header, payload, padding (the wrap-skip case
+    /// never reaches a frame: it loops inside `read_in_place`).
+    consumed: u64,
+    schema: u32,
+    /// Payload offset within the record storage area.
+    payload_offset: usize,
+    payload_len: usize,
+}
+
+impl<'a> ZeroCopyFrame<'a> {
+    /// Schema id the record was pushed under.
+    pub fn schema_id(&self) -> u32 {
+        self.schema
+    }
+
+    /// The payload bytes, borrowed from the mapping — never copied.
+    pub fn payload(&self) -> &'a [u8] {
+        // SAFETY: the mapping outlives the ring borrow (`'a`); the frame
+        // was validated by `read_frame_header` (length inside the MTU,
+        // frame does not straddle the ring end), so the span below lies
+        // inside the record storage area. The producer cannot touch these
+        // bytes until `consumer_pos` advances (commit), and the borrow
+        // keeps any second reader out.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.ring
+                    .mapping
+                    .as_mut_ptr()
+                    .add(HEADER_SIZE + self.payload_offset),
+                self.payload_len,
+            )
+        }
+    }
+
+    /// Consume the record: publish the new consumer position so the
+    /// producer may reuse the frame's bytes.
+    pub fn commit(self) {
+        self.ring
+            .a_consumer_pos()
+            .store(self.start + self.consumed, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -825,6 +932,84 @@ mod tests {
         assert!(matches!(
             RingCore::open(&name),
             Err(IpcError::MappingFault(_))
+        ));
+    }
+
+    /// Zero-copy read: the payload borrowed from the mapping is byte-for-
+    /// byte what was pushed, and commit consumes the record.
+    #[test]
+    fn zero_copy_read_round_trip() {
+        let ring = ring("zero-copy", 256, RingPolicy::RejectNewest);
+        let producer = ring.create_producer();
+        let consumer = ring.create_consumer();
+
+        let payload: Vec<u8> = (0..100u32).map(|i| (i * 7 % 251) as u8).collect();
+        producer.push(schema_id::SEARCH, &payload).unwrap();
+
+        let frame = consumer.read_in_place().expect("read").expect("a frame");
+        assert_eq!(frame.schema_id(), schema_id::SEARCH);
+        assert_eq!(frame.payload(), &payload[..]);
+        frame.commit();
+
+        // Committed: the ring drains, not re-serves.
+        assert!(consumer.read().expect("drained").is_none());
+        assert!(consumer.read_in_place().expect("empty").is_none());
+    }
+
+    /// A zero-copy frame dropped without commit leaves the record in
+    /// place: the next read returns it again.
+    #[test]
+    fn uncommitted_zero_copy_frame_is_re_readable() {
+        let ring = ring("uncommitted", 256, RingPolicy::RejectNewest);
+        let producer = ring.create_producer();
+        let consumer = ring.create_consumer();
+
+        producer.push(schema_id::ENVELOPE, b"still here").unwrap();
+        {
+            let frame = consumer.read_in_place().expect("read").expect("frame");
+            assert_eq!(frame.payload(), b"still here");
+            // Dropped without commit.
+        }
+
+        let record = consumer.read().expect("read").expect("a record");
+        assert_eq!(record.payload, b"still here");
+    }
+
+    /// After commit the next record (if any) is read in order.
+    #[test]
+    fn zero_copy_frames_read_in_order() {
+        let ring = ring("zc-order", 128, RingPolicy::RejectNewest);
+        let producer = ring.create_producer();
+        let consumer = ring.create_consumer();
+
+        for seq in 0u32..5 {
+            producer
+                .push(schema_id::ENVELOPE, &seq.to_be_bytes())
+                .unwrap();
+        }
+        for seq in 0u32..5 {
+            let frame = consumer.read_in_place().expect("read").expect("frame");
+            assert_eq!(frame.payload(), seq.to_be_bytes());
+            frame.commit();
+        }
+        assert!(consumer.read_in_place().expect("drained").is_none());
+    }
+
+    /// A consumer attached before a re-arm rejects zero-copy reads with
+    /// the same typed staleness the copied read path uses.
+    #[test]
+    fn zero_copy_read_rejects_stale_generation() {
+        let ring = ring("zc-stale", 128, RingPolicy::RejectNewest);
+        let producer = ring.create_producer();
+        let consumer = ring.create_consumer();
+        let attached = consumer.attached_generation();
+
+        std::mem::forget(producer);
+        ring.rearm();
+
+        assert!(matches!(
+            consumer.read_in_place(),
+            Err(IpcError::StaleGeneration { attached, .. })
         ));
     }
 }

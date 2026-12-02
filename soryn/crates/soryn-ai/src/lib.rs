@@ -18,6 +18,7 @@
 
 pub mod backend;
 pub mod bm25;
+pub mod capability;
 pub mod chat;
 pub mod embeddings;
 pub mod error;
@@ -25,6 +26,7 @@ pub mod hybrid;
 
 pub use backend::{BackendInfo, BackendStatus, ChatBackend, ChatDelta, EmbeddingBackend};
 pub use bm25::{Bm25Index, DEFAULT_B, DEFAULT_K1};
+pub use capability::{register_search_capability, SearchService, SEARCH_CAPABILITY};
 pub use embeddings::{StubEmbeddingBackend, VectorIndex};
 pub use error::{AiError, AiResult};
 pub use hybrid::{Fusion, HybridOutcome, HybridSearch, ScoredHit, Scorer};
