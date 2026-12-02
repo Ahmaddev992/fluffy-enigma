@@ -171,3 +171,64 @@ jobs:
           set -euo pipefail
           export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin:$PATH"
           cargo check -p soryn-ipc -p soryn-lab -p soryn-plugins -p soryn-fsevents -p soryn-broker
+
+  # Stage-3 D5: compile-only WDK build of the C minifilter. Gated inside
+  # the job to driver/workflow changes so Rust-only PRs never pay for it
+  # (the workflow-level path filter only gates the soryn/** tree). The
+  # driver is a SEPARATE ARTIFACT: it is never linked into, or against,
+  # any cargo-produced object, so the mixed-ABI assert above stays
+  # meaningful. SignMode=Off — no signing in CI, no signing claims; load,
+  # Verifier, and HVCI are owner-VM gates.
+  soryn-wdk:
+    name: WDK minifilter compile
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: gate
+        name: Gate to driver/workflow changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+              | grep -E '^(soryn/driver/|\.github/workflows/soryn\.yml)' || true)"
+          else
+            before="${{ github.event.before }}"
+            if [[ -z "$before" || "$before" == 0000000000000000000000000000000000000000 ]]; then
+              changed="soryn/driver/"   # new branch: validate the tree
+            else
+              changed="$(git diff --name-only "$before" HEAD \
+                | grep -E '^(soryn/driver/|\.github/workflows/soryn\.yml)' || true)"
+            fi
+          fi
+          if [[ -n "$changed" ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Windows SDK + WDK (26100.x, matched pair)
+        if: steps.gate.outputs.build == 'true'
+        uses: microsoft/setup-wdk@v1
+        with:
+          wdk-version: 10.0.26100.2454
+
+      - name: Add MSBuild to PATH
+        if: steps.gate.outputs.build == 'true'
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build the minifilter (compile-only, unsigned)
+        if: steps.gate.outputs.build == 'true'
+        run: msbuild soryn\driver\sorynfs\sorynfs.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=WindowsKernelModeDriver10.0 /p:SignMode=Off /m
+
+      - name: Upload the driver artifact
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sorynfs-sys
+          path: |
+            soryn/driver/sorynfs/x64/Release/sorynfs.sys
+            soryn/driver/sorynfs/x64/Release/sorynfs.inf
+          if-no-files-found: error
