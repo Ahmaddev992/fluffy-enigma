@@ -9,6 +9,7 @@ members = [
     "crates/soryn-ui",
     "crates/soryn-native",
     "crates/soryn-plugins",
+    "crates/soryn-fsevents",
 ]
 
 [workspace.package]
