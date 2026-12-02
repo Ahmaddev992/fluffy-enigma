@@ -16,7 +16,6 @@ use std::time::Instant;
 use tonic::transport::Channel;
 
 use crate::client::LabClient;
-use crate::client::LAB_SERVICE_NAME;
 use crate::clock::Sleeper;
 use crate::clock::TokioSleeper;
 use crate::endpoint::SidecarEndpoint;
@@ -50,6 +49,9 @@ pub struct SidecarConfig {
     pub spawn: Option<SpawnSpec>,
     /// Time to first SERVING health answer.
     pub init_budget: Duration,
+    /// Health service name the host checks (the lab contract by default;
+    /// the broker host checks the `soryn.broker.v1` contract instead).
+    pub service_name: &'static str,
     /// Health poll interval between attempts.
     pub poll_interval: Duration,
     /// Bounded drain on shutdown: wait this long for a clean exit after the
@@ -64,6 +66,7 @@ impl SidecarConfig {
             endpoint,
             spawn: None,
             init_budget: Duration::from_secs(10),
+            service_name: crate::client::LAB_SERVICE_NAME,
             poll_interval: Duration::from_millis(100),
             drain_budget: Duration::from_secs(5),
             restart: RestartPolicy::default(),
@@ -349,8 +352,14 @@ impl SidecarHost {
     fn try_connect_and_check(&self) -> LabFuture<'_, Result<LabClient, LabError>> {
         Box::pin(async move {
             let client = self.client().await?;
-            match client.check_health(LAB_SERVICE_NAME).await? {
+            match client.check_health(self.config.service_name).await? {
                 ServingStatus::Serving => Ok(client),
+                // The endpoint serves gRPC but has no contract for the
+                // service we probe: an endpoint/contract mismatch, not a
+                // slow init — distinct kind, never retried as NOT_SERVING.
+                ServingStatus::ServiceUnknown => Err(LabError::ServiceUnknown {
+                    endpoint: self.config.endpoint.label(),
+                }),
                 status => Err(LabError::NotServing {
                     endpoint: self.config.endpoint.label(),
                     status: status.as_str_name().to_string(),

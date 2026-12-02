@@ -34,8 +34,8 @@ pub use abi::{abi_compatible, register_call_handler, CallHandler, Channel, IpcEr
 pub use broker::{serve_broker_at, unique_unix_path};
 pub use broker::{
     BatchRejection, BrokerConnection, BrokerEndpoint, BrokerError, BrokerHealth, BrokerLogEntry,
-    BrokerService, BrokerState, InMemoryWatchRules, WatchRuleAuthorizer, WatchValidation,
-    BROKER_SERVICE_NAME, CONNECT_BUDGET, MAX_EVENT_BATCH_BYTES,
+    BrokerService, BrokerState, EventSink, InMemoryWatchRules, WatchRuleAuthorizer,
+    WatchValidation, BROKER_SERVICE_NAME, CONNECT_BUDGET, EVENT_RETENTION, MAX_EVENT_BATCH_BYTES,
 };
 pub use control::{ControlState, PROTO_VERSION};
 pub use shm::{RingConsumer, RingCore, RingPolicy, RingProducer, ShmMapping, ZeroCopyFrame};
