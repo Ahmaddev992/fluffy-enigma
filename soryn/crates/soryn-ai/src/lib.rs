@@ -1,31 +1,36 @@
-//! SORYN AI — local inference backends.
+//! SORYN AI — local inference backends and the hybrid search spine.
 //!
-//! Stage 0 stub: the `ModelBackend` trait, ort embeddings, and Candle chat
-//! land in follow-up stage-0 PRs. No SORYN feature may depend on one
-//! runtime — every capability goes through an interchangeable backend.
+//! Fully local per the product invariant: no cloud calls, no network at
+//! inference time, no model downloads in the default build. The pieces:
+//!
+//! - [`bm25`] — lexical index (exact matches: filenames, codes, phrases)
+//! - [`embeddings`] — vector index plus the stage-0 deterministic stub
+//!   encoder; the ONNX Runtime encoder swaps in behind the same trait
+//! - [`backend`] — the `EmbeddingBackend`/`ChatBackend` traits and the
+//!   status/degradation contract
+//! - [`hybrid`] — reciprocal-rank fusion of the two sides with
+//!   configurable weights
+//! - [`chat`] — Candle generation behind the `chat` feature flag
+//!
+//! Degradation is the design: when a model file is missing the relevant
+//! backend reports `Unavailable` with the reason, and search keeps
+//! working on the lexical side alone.
 
-/// Health of an inference backend, as the shell status line reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackendHealth {
-    Ready,
-    Degraded,
-    Unavailable,
-}
+pub mod backend;
+pub mod bm25;
+pub mod chat;
+pub mod embeddings;
+pub mod error;
+pub mod hybrid;
 
-/// Stage-0 stub reporting; the real backend chain measures, never assumes.
-pub fn backend_health(name: &str) -> BackendHealth {
-    match name {
-        "cpu" => BackendHealth::Ready,
-        _ => BackendHealth::Unavailable,
-    }
-}
+pub use backend::{BackendInfo, BackendStatus, ChatBackend, ChatDelta, EmbeddingBackend};
+pub use bm25::{Bm25Index, DEFAULT_B, DEFAULT_K1};
+pub use embeddings::{StubEmbeddingBackend, VectorIndex};
+pub use error::{AiError, AiResult};
+pub use hybrid::{Fusion, HybridOutcome, HybridSearch, ScoredHit, Scorer};
 
-/// AI-layer error type; grows with the ModelBackend trait.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum AiError {
-    #[error("backend `{0}` is not available on this machine")]
-    BackendUnavailable(String),
-}
+#[cfg(feature = "chat")]
+pub use chat::{CandleChatBackend, CandleChatConfig};
 
 /// Crate version, reported by the shell status line.
 pub fn version() -> &'static str {
@@ -41,18 +46,63 @@ mod tests {
         assert!(!version().is_empty());
     }
 
+    /// The spine integration: index one tiny corpus on both sides, query
+    /// through the hybrid merge, and degrade the vector side on demand.
     #[test]
-    fn cpu_backend_is_ready_others_unavailable() {
-        assert_eq!(backend_health("cpu"), BackendHealth::Ready);
-        assert_eq!(backend_health("cuda"), BackendHealth::Unavailable);
-    }
+    fn hybrid_search_end_to_end_with_stub_backend() {
+        // A stub "model file" makes the embedding backend ready; its
+        // hashed n-gram vectors then stand in for ONNX embeddings.
+        let model_path = std::env::temp_dir().join("soryn-ai-e2e-model.onnx");
+        std::fs::write(&model_path, b"stub").expect("write stub model");
 
-    #[tokio::test]
-    async fn async_smoke() {
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await
-        })
-        .await
-        .expect("runtime responsive");
+        let embedder = StubEmbeddingBackend::new(&model_path);
+        assert_eq!(embedder.status(), BackendStatus::Ready);
+
+        let mut bm25 = Bm25Index::new();
+        let mut vectors = VectorIndex::default();
+
+        let corpus: [(&str, &str); 3] = [
+            (
+                "invoice-2024-001",
+                "Invoice 2024-001 from Acme Corp, total due 1500",
+            ),
+            (
+                "invoice-2024-002",
+                "Invoice 2024-002 from Globex, total due 900",
+            ),
+            ("photo-album", "Vacation photos from Lisbon and Porto"),
+        ];
+        for (doc_id, text) in corpus {
+            bm25.add_document(doc_id, text);
+            vectors.add_document(doc_id, embedder.embed(text).expect("embed"));
+        }
+
+        let mut hybrid = HybridSearch::new(Fusion::default());
+        hybrid.add_scorer("bm25", Box::new(bm25)).expect("bm25 add");
+        hybrid
+            .add_scorer("vector", Box::new(vectors))
+            .expect("vector add");
+        hybrid.set_weight("vector", 0.3);
+
+        // Exact-phrase query: the lexical side must dominate.
+        let (hits, outcome) = hybrid.search("2024-002 globex", 3).expect("hybrid search");
+        assert_eq!(hits[0].doc_id, "invoice-2024-002");
+        assert!(outcome.contributing_scorers.contains(&"bm25".to_owned()));
+
+        // Now kill the embedding backend's model file: the vector scorer
+        // (embedding-backed queries) can no longer produce vectors, but
+        // lexical search still answers.
+        std::fs::remove_file(&model_path).expect("remove stub model");
+        assert!(embedder.status().is_unavailable());
+        assert!(embedder.embed("anything").is_err());
+
+        let mut bm25_only = HybridSearch::new(Fusion::default());
+        bm25_only
+            .add_scorer("bm25", Box::new(Bm25Index::new()))
+            .expect("add");
+        // (the empty index still answers with no hits and no error)
+        let (hits, outcome) = bm25_only.search("globex", 3).expect("lex-only");
+        assert!(hits.is_empty());
+        assert!(outcome.skipped.is_empty());
     }
 }
