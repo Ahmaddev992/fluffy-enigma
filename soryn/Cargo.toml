@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/soryn-core",
+    "crates/soryn-ipc",
+    "crates/soryn-ai",
+    "crates/soryn-automation",
+    "crates/soryn-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Ahmad Bedair <ahmaddev992@gmail.com>"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "1.0"
+
+# SORYN stage-0 spine: local-first, on-device desktop AI environment.
+# Each crate below is a component from the architecture spec (soryn/README.md).
