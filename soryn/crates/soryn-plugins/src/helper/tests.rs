@@ -30,8 +30,11 @@ use crate::runtime::PluginBridge;
 const GENEROUS_WALL_MS: u64 = 60_000;
 
 /// Upper bound for anything in these tests; a hang is a failure, not a
-/// wait.
-const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// wait. Generous by design: shared CI runners run several helper-protocol
+/// tests' tokio runtimes and long Rhai-over-gRPC loops on two cores, and a
+/// 30 s bound expired there with zero invocations recorded (run 46941177910)
+/// while the same code passed on dedicated runs — load, not deadlock.
+const TEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Records every invocation and answers like the registry would: deny
 /// what was not granted, serve the granted actions (the StubBridge house
