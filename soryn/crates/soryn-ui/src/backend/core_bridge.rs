@@ -212,6 +212,20 @@ pub fn stage1_registry(
     soryn_lab::register_lab_capabilities(&registry, soryn_lab::lab_backend_from_env())
         .expect("lab capabilities must register");
 
+    // Stage-3 fs-event capabilities (D1): watch rules, event query, and
+    // the delivery pump, behind the env-selected source
+    // (`SORYN_FS_SOURCE`; the unavailable stub when nothing is configured
+    // — the catalog is identical either way). The pump only delivers when
+    // a real source is configured; spawning is best-effort at assembly
+    // time (no runtime here means no events can flow yet — the pump crate
+    // records the gap; a runtime host owns delivery).
+    let fs_events = soryn_fsevents::register_fs_event_capabilities(
+        &registry,
+        soryn_fsevents::fs_event_source_from_env(),
+    )
+    .expect("fs event capabilities must register");
+    fs_events.spawn_pump(Arc::clone(&registry));
+
     // Flagged stub, unchanged from stage 0 except its description.
     let chat = soryn_core::RegisteredCapability::new(
         soryn_core::CapabilityMetadata::new(

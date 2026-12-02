@@ -1,0 +1,15 @@
+[package]
+name = "soryn-fsevents"
+description = "SORYN file-event capabilities: watch rules, event query, and the delivery pump over pluggable FileEventSource backends (driver/broker, user-mode watcher, unavailable stub)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+soryn-core = { path = "../soryn-core" }
+pollster = { workspace = true }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tracing.workspace = true

@@ -4671,6 +4671,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "soryn-fsevents"
+version = "0.1.0"
+dependencies = [
+ "pollster",
+ "serde_json",
+ "soryn-core",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "soryn-ipc"
 version = "0.1.0"
 dependencies = [
@@ -4749,6 +4761,7 @@ dependencies = [
  "soryn-ai",
  "soryn-automation",
  "soryn-core",
+ "soryn-fsevents",
  "soryn-lab",
  "soryn-native",
  "soryn-plugins",

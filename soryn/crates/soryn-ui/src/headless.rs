@@ -223,12 +223,17 @@ mod tests {
         // capabilities behind their unavailable stubs (no model directory
         // configured in the test environment), and the lab analytics
         // pipelines behind their unavailable stub (no lab sidecar
+        // configured — same catalog either way). Stage-3 (D1): the fs
+        // event capabilities behind their unavailable stub (no fs source
         // configured — same catalog either way). chat is still the flagged
         // shell stub. The registry lists capabilities sorted by name.
         assert_eq!(
             summary.catalog,
             vec![
                 "chat.respond",
+                soryn_fsevents::EVENTS_CAPABILITY,
+                soryn_fsevents::WATCH_START_CAPABILITY,
+                soryn_fsevents::WATCH_STOP_CAPABILITY,
                 soryn_lab::DETECT_ANOMALIES_CAPABILITY,
                 soryn_lab::RANK_CAPABILITY,
                 soryn_lab::USAGE_ANALYTICS_CAPABILITY,

@@ -21,6 +21,9 @@ soryn-core = { path = "../soryn-core" }
 soryn-automation = { path = "../soryn-automation" }
 soryn-lab = { path = "../soryn-lab" }
 soryn-plugins = { path = "../soryn-plugins" }
+# Stage-3 assembly (D1): the fs.* event capabilities register into the
+# shell registry behind the env-selected FileEventSource backend.
+soryn-fsevents = { path = "../soryn-fsevents" }
 iced.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
