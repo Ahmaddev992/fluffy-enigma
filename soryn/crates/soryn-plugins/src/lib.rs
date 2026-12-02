@@ -35,11 +35,14 @@
 
 mod error;
 mod facade;
+mod helper;
+mod helper_client;
 mod hostapi;
 mod hotreload;
 mod manifest;
 mod registry;
 mod runtime;
+mod sandbox;
 
 pub use error::{
     bridge_error_to_rhai_string, PluginBridgeError, PluginError, Suspension, SuspensionReason,
@@ -48,6 +51,8 @@ pub use error::{
 pub use facade::{
     dynamic_from_json, AppV1, FileContent, FileInfo, OpaqueId, Subscription, FACADE_VERSION,
 };
+pub use helper::{FakeSandbox, HelperConfig, HelperHost};
+pub use helper_client::{parse_endpoint, run_session, POLL_INTERVAL};
 pub use hotreload::{
     checksums_for_plugins, plugin_checksum, read_plugin_source, reload_plan, sync_plugins_dir,
     PluginChecksum, PluginChecksums, ReloadAction, PLUGIN_EXTENSIONS, SCRIPT_EXTENSION,
@@ -58,6 +63,15 @@ pub use manifest::{
 };
 pub use registry::register_plugin_capability;
 pub use runtime::{InvocationLog, InvocationRecord, PluginBridge, PluginRuntime};
+pub use sandbox::{
+    HelperSpec, ProcessSandbox, SandboxError, SandboxLimits, SandboxProcess, SpawnSandbox,
+};
+// The hardened Windows spawn path is part of the crate's public API: the
+// desktop assembly (stage-2 D6/shell wiring) selects it there. Compile-tested
+// on the windows matrix; unix builds never construct it, so without this
+// re-export the whole implementation tree reads as dead code.
+#[cfg(windows)]
+pub use sandbox::windows::WindowsSandbox;
 
 use soryn_core::ComponentInfo;
 

@@ -165,6 +165,13 @@ pub enum PluginError {
     /// A quota was breached and the plugin was suspended.
     #[error("{0}")]
     Suspended(Suspension),
+    /// The helper process supervising an untrusted run failed to spawn,
+    /// died mid-run, or lost its channel — a D3 supervision failure.
+    /// Distinct from `Script`/`Suspended`: the plugin's code may be fine;
+    /// the *execution environment* is what failed. The host restarts the
+    /// helper and the caller may retry, never silently.
+    #[error("plugin helper process failed: {0}")]
+    Helper(String),
 }
 
 impl PluginError {
@@ -176,6 +183,7 @@ impl PluginError {
             PluginError::Compile(_) => "compile",
             PluginError::Script(_) => "script",
             PluginError::Suspended(_) => "suspended",
+            PluginError::Helper(_) => "helper",
         }
     }
 

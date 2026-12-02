@@ -16,9 +16,12 @@ use soryn_ipc::labpb::lab::RankResponse;
 use soryn_ipc::labpb::lab::UsageAnalyticsRequest;
 use soryn_ipc::labpb::lab::UsageAnalyticsResponse;
 use tonic::transport::Channel;
+use tonic::transport::Endpoint;
 use tonic::Request;
+use tower::service_fn;
 
 use crate::error::LabError;
+use crate::SidecarEndpoint;
 
 /// The service name lab sidecars report health for.
 pub const LAB_SERVICE_NAME: &str = "soryn.lab.v1.Lab";
@@ -122,6 +125,107 @@ impl LabClient {
     }
 }
 
+/// Open a (lazy) transport channel to a sidecar endpoint — the shared
+/// client-side connector for every consumer of the sidecar transport
+/// (the mock's `connect_mock` and the plugin helper's supervisor client
+/// alike). Lazy: the connection is established on first RPC, so callers
+/// that poll health tolerate a not-yet-accepting server.
+///
+/// The named-pipe arm is a Windows capability; on other platforms it
+/// degrades with a structured connect error, never a panic (house rule:
+/// degradation is the design).
+pub fn connect_channel(
+    endpoint: SidecarEndpoint,
+) -> crate::LabFuture<'static, Result<Channel, LabError>> {
+    match endpoint {
+        SidecarEndpoint::UnixSocket(path) => Box::pin(async move { lazy_uds_channel(path) }),
+        SidecarEndpoint::Tcp(addr) => Box::pin(async move {
+            let uri = format!("http://{addr}");
+            Endpoint::from_shared(uri)
+                .map_err(|e| LabError::connect(addr, e))?
+                .connect()
+                .await
+                .map_err(|e| LabError::connect(addr, e))
+        }),
+        SidecarEndpoint::NamedPipe(name) => Box::pin(async move { named_pipe_channel(name) }),
+    }
+}
+
+/// Build the lazy UDS channel in a plain sync fn: the connector's
+/// `From<Box<dyn Error>>` obligation then checks concretely here. Inside an
+/// opaque future it fails to generalize (rustc#106727-class — the eager
+/// `connect_with_connector` form failed even at a `dyn` coercion).
+#[cfg(unix)]
+fn lazy_uds_channel(path: std::path::PathBuf) -> Result<Channel, LabError> {
+    let build = Endpoint::from_shared("http://soryn.lab".to_string())
+        .map_err(|e| LabError::connect("unix socket", e))?;
+    Ok(
+        build.connect_with_connector_lazy(service_fn(move |_: tonic::codegen::http::Uri| {
+            let path = path.clone();
+            async move {
+                tokio::net::UnixStream::connect(&path)
+                    .await
+                    .map(hyper_util::rt::TokioIo::new)
+            }
+        })),
+    )
+}
+
+/// Off-unix twin: a uds endpoint cannot be connected here — the
+/// structured connect error, never a panic (degradation is the design).
+#[cfg(not(unix))]
+fn lazy_uds_channel(_path: std::path::PathBuf) -> Result<Channel, LabError> {
+    Err(LabError::connect(
+        "unix socket",
+        "unix domain sockets are not available on this platform",
+    ))
+}
+
+/// Lazy named-pipe channel (Windows). The helper connects back by pipe
+/// name — no inherited handles (D3). `ERROR_PIPE_BUSY` (232) means every
+/// pipe instance is occupied: the documented response is to wait and
+/// retry, bounded here so a dead server cannot wedge the caller.
+#[cfg(windows)]
+fn named_pipe_channel(name: String) -> Result<Channel, LabError> {
+    let build = Endpoint::from_shared("http://soryn.pipe".to_string())
+        .map_err(|e| LabError::connect("named pipe", e))?;
+    Ok(
+        build.connect_with_connector_lazy(service_fn(move |_: tonic::codegen::http::Uri| {
+            let name = name.clone();
+            async move {
+                const ERROR_PIPE_BUSY: i32 = 232;
+                for attempt in 0..25u32 {
+                    match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
+                        Ok(client) => return Ok(hyper_util::rt::TokioIo::new(client)),
+                        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                20u64 * u64::from(attempt) + 20,
+                            ))
+                            .await;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "named pipe stayed busy (ERROR_PIPE_BUSY)",
+                ))
+            }
+        })),
+    )
+}
+
+/// Off-Windows: a structured degradation, not a panic.
+#[cfg(not(windows))]
+fn named_pipe_channel(name: String) -> Result<Channel, LabError> {
+    Err(LabError::Connect {
+        endpoint: format!("pipe:{name}"),
+        message: "named-pipe transport is a Windows capability; this platform has no \
+                  named-pipe connector"
+            .into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,7 +257,9 @@ mod tests {
         }
         let _ = std::fs::remove_file(match endpoint {
             SidecarEndpoint::UnixSocket(path) => path,
-            SidecarEndpoint::Tcp(_) => unreachable!("mock serves on uds"),
+            SidecarEndpoint::Tcp(_) | SidecarEndpoint::NamedPipe(_) => {
+                unreachable!("mock serves on uds")
+            }
         });
     }
 }
