@@ -13,9 +13,13 @@
 //! builds never require `protoc`; regenerate it only when the `.proto`
 //! changes (see `proto/soryn.control.v1.proto` for the versioning rules).
 //! [`pluginpb`] follows the same committed-codegen rule for
-//! `proto/soryn.plugin.v1.proto`.
+//! `proto/soryn.plugin.v1.proto`, as does [`brokerpb`] for
+//! `proto/soryn.broker.v1.proto` (stage-3 D2: the app↔broker control
+//! plane served host-side over the module [`broker`]).
 
 pub mod abi;
+pub mod broker;
+pub mod brokerpb;
 pub mod control;
 pub mod controlpb;
 pub mod labpb;
@@ -27,5 +31,11 @@ pub mod pluginpb;
 pub mod shm;
 
 pub use abi::{abi_compatible, register_call_handler, CallHandler, Channel, IpcError, ABI_VERSION};
+pub use broker::{serve_broker_at, unique_unix_path};
+pub use broker::{
+    BatchRejection, BrokerConnection, BrokerEndpoint, BrokerError, BrokerHealth, BrokerLogEntry,
+    BrokerService, BrokerState, InMemoryWatchRules, WatchRuleAuthorizer, WatchValidation,
+    BROKER_SERVICE_NAME, CONNECT_BUDGET, MAX_EVENT_BATCH_BYTES,
+};
 pub use control::{ControlState, PROTO_VERSION};
 pub use shm::{RingConsumer, RingCore, RingPolicy, RingProducer, ShmMapping, ZeroCopyFrame};

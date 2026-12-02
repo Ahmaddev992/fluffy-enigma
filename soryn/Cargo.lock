@@ -4675,6 +4675,7 @@ name = "soryn-ipc"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "hyper-util",
  "memmap2",
  "prost",
  "sha2",
@@ -4683,6 +4684,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
+ "tower",
 ]
 
 [[package]]
