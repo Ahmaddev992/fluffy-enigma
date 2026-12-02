@@ -12,15 +12,18 @@ distribution.
 | [`verifier-matrix.md`](verifier-matrix.md) | Driver Verifier staged matrix (Special Pool … Deadlock Detection; Low-Resources as a separate pass) |
 | [`hvci-checklist.md`](hvci-checklist.md) | HVCI/Memory-Integrity compatibility (Nx pool, no WX sections, Code Integrity watch) |
 | [`kernel-debug-vm.md`](kernel-debug-vm.md) | Disposable Hyper-V test VM, snapshot-per-stage discipline, WinDbg named-pipe kernel debugging |
-| [`../../docs/sysimage-cold-start.md`](../sysimage-cold-start.md) | Julia sysimage cold-start measurement (stage-2 deferral), measured against the lab sidecar |
+| [`sysimage-cold-start.md`](../sysimage-cold-start.md) | Julia sysimage cold-start measurement (stage-2 deferral), measured against the lab sidecar |
 
-## Naming note (reconcile with D5)
+## Naming (reconciled with D5)
 
-The runbooks use `sorynfs` as the filter/service name and
-`sorynfs.inf` as the package name. The authoritative identifiers come
-from the D5 driver project (INF + service registration); if D5 landed
-different names, reconcile these docs with the INF in the same PR — a
-rollback runbook that names the wrong service is worse than none.
+The runbooks use `sorynfs` as the filter/service name and `sorynfs.inf` as
+the package name — confirmed against the D5 INF
+(`soryn/driver/sorynfs/sorynfs.inf`: service `sorynfs`, catalog
+`sorynfs.cat`, development/test altitude placeholder `389999`, replaced at
+the distribution gate). The CI contract is the `soryn-wdk` job
+(windows-2022, WDK 10.0.26100.2454, `SignMode=Off`). If D5 shifts these
+identifiers before merge, reconcile here in a follow-up commit — a rollback
+runbook that names the wrong service is worse than none.
 
 ## Contract points already pinned (D4)
 

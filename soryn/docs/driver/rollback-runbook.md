@@ -11,10 +11,10 @@ emergency improvisation.
 
 ## Names
 
-| Placeholder | Meaning | Pinned by |
+| Name | Meaning | Confirmed against |
 |---|---|---|
-| `sorynfs` | Filter name / service name | D5 INF + service registration — reconcile before merge |
-| `sorynfs.inf` | Driver package INF | D5 |
+| `sorynfs` | Filter name / service name (INF `AddService`) | `soryn/driver/sorynfs/sorynfs.inf` (D5) |
+| `sorynfs.inf` | Driver package INF (catalog `sorynfs.cat`) | same |
 
 Discover the exact names at run time: `fltmc filters` lists loaded filter
 names; `pnputil /enum-drivers` lists installed `oem#.inf` packages.

@@ -6,8 +6,8 @@ enabled. CI cannot prove any of this; it is an owner-VM gate.
 
 ## Static compatibility requirements (audit before the first VM pass)
 
-Every item maps to a D5 review-checklist line; this is the runtime-facing
-mirror:
+Every item maps to a line in the D5 review checklist
+(`soryn/driver/REVIEW-CHECKLIST.md`); this is the runtime-facing mirror:
 
 - [ ] **NonPagedPoolNx audit** — every kernel allocation that can be
       touched at elevated IRQL or by async work uses `NonPagedPoolNx`
