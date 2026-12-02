@@ -5,7 +5,7 @@
 //! MSVC/MinGW split needs. The default build is offline-safe: nothing here
 //! shells out unless the `simd-nasm` feature is enabled.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn main() {
     use std::env;
@@ -33,7 +33,7 @@ fn main() {
 /// `rustc-link-arg*` so no archive step is needed and every object
 /// format (ELF64 / Win64 COFF / Mach-O64) links unchanged.
 #[cfg(feature = "simd-nasm")]
-fn compile_nasm_kernels(out_dir: &Path) {
+fn compile_nasm_kernels(out_dir: &std::path::Path) {
     use std::env;
     use std::process::Command;
 
@@ -79,7 +79,13 @@ fn compile_nasm_kernels(out_dir: &Path) {
         // `rustc-link-arg` covers bins, benches, cdylibs AND test binaries
         // (the differential harness links the raw exports); emitting the
         // `-tests` variant as well would duplicate each object.
-        let obj = obj.canonicalize().expect("object path canonicalizes");
-        println!("cargo:rustc-link-arg={}", obj.display());
+        //
+        // No `canonicalize()`: on Windows it yields a `\\?\` verbatim
+        // UNC path that GNU ld rejects. OUT_DIR is already absolute;
+        // forward slashes are accepted by both MSVC and GNU ld.
+        println!(
+            "cargo:rustc-link-arg={}",
+            obj.display().to_string().replace('\\', "/")
+        );
     }
 }

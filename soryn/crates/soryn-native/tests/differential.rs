@@ -12,9 +12,11 @@
 
 use proptest::prelude::*;
 use soryn_native::{
-    chunk_hash64_mirror, chunk_hash64_scalar, dot_f32_scalar, fnv1a64_scalar, scan_tokens_mirror,
-    scan_tokens_scalar,
+    chunk_hash64_mirror, chunk_hash64_scalar, scan_tokens_mirror, scan_tokens_scalar,
 };
+// The raw-ABI oracle comparisons compile only under `simd-nasm`.
+#[cfg(feature = "simd-nasm")]
+use soryn_native::{dot_f32_scalar, fnv1a64_scalar};
 
 /// Deterministic structured corpus: every size around the kernel block
 /// boundaries, in several byte patterns. Exercises empty inputs, tails of
@@ -246,13 +248,15 @@ proptest! {
         // payload selection under both-NaN adds depends on the compiler's
         // operand order in the scalar oracle itself and cannot be a
         // bitwise-stable contract for any implementation.
-        let fin = |x: u32| f32::from_bits(x & 0xFF7F_FFFF);
-        let a: Vec<f32> = bits.iter().map(|&b| fin(b)).collect();
-        let b: Vec<f32> = bits.iter().map(|&x| fin(x.rotate_left(13))).collect();
-        let oracle = dot_f32_scalar(&a, &b);
         #[cfg(feature = "simd-nasm")]
         {
-            let kernel = unsafe { soryn_native::raw::soryn_dot_f32_avx2(a.as_ptr(), b.as_ptr(), a.len()) };
+            let fin = |x: u32| f32::from_bits(x & 0xFF7F_FFFF);
+            let a: Vec<f32> = bits.iter().map(|&b| fin(b)).collect();
+            let b: Vec<f32> = bits.iter().map(|&x| fin(x.rotate_left(13))).collect();
+            let oracle = dot_f32_scalar(&a, &b);
+            let kernel = unsafe {
+                soryn_native::raw::soryn_dot_f32_avx2(a.as_ptr(), b.as_ptr(), a.len())
+            };
             prop_assert_eq!(oracle.to_bits(), kernel.to_bits());
         }
     }
