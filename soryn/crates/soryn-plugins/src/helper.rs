@@ -183,11 +183,18 @@ impl HelperHost {
         match &self.config.endpoint {
             SidecarEndpoint::UnixSocket(path) => serve_uds(path, shared),
             SidecarEndpoint::Tcp(addr) => {
-                let addr = *addr;
+                // Bound synchronously, for the same serve()-must-listen
+                // guarantee as serve_uds. (tokio's TcpListener::bind is
+                // async; the std bind + from_std keeps serve() sync.)
+                let std_listener = std::net::TcpListener::bind(addr)
+                    .map_err(|e| PluginError::Helper(format!("supervisor tcp bind failed: {e}")))?;
+                let listener = tokio::net::TcpListener::from_std(std_listener)
+                    .map_err(|e| PluginError::Helper(format!("supervisor tcp bind failed: {e}")))?;
+                let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
                 Ok(tokio::spawn(async move {
                     if let Err(e) = tonic::transport::Server::builder()
                         .add_service(HelperSupervisorServer::new(SupervisorService { shared }))
-                        .serve(addr)
+                        .serve_with_incoming(incoming)
                         .await
                     {
                         tracing::error!(error = %e, "plugin supervisor server failed");
@@ -731,31 +738,35 @@ async fn serve_named_pipe_windows(name: String, shared: Arc<Shared>) {
 }
 
 /// Serve the supervisor over a unix domain socket (unix platforms).
+///
+/// The socket is bound *synchronously, before the serving task is
+/// spawned*: serve() must not return until the endpoint exists, or a
+/// helper spawned by ensure_helper() can race the listener and die on
+/// its first connect (observed on loaded CI runners: zero bridge
+/// invocations, run 46942540166). tonic serves an already-bound
+/// listener through serve_with_incoming.
 #[cfg(unix)]
 fn serve_uds(
     path: &std::path::Path,
     shared: Arc<Shared>,
 ) -> Result<tokio::task::JoinHandle<()>, PluginError> {
-    let path = path.to_path_buf();
+    let _ = std::fs::remove_file(path); // stale socket from a killed prior run
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let listener = tokio::net::UnixListener::bind(path).map_err(|e| {
+        PluginError::Helper(format!(
+            "plugin supervisor failed to bind its uds socket: {e}"
+        ))
+    })?;
+    let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
     Ok(tokio::spawn(async move {
-        let _ = std::fs::remove_file(&path); // stale socket from a killed prior run
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match tokio::net::UnixListener::bind(&path) {
-            Ok(listener) => {
-                let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
-                if let Err(e) = tonic::transport::Server::builder()
-                    .add_service(HelperSupervisorServer::new(SupervisorService { shared }))
-                    .serve_with_incoming(incoming)
-                    .await
-                {
-                    tracing::error!(error = %e, "plugin supervisor server failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "plugin supervisor failed to bind its uds socket");
-            }
+        if let Err(e) = tonic::transport::Server::builder()
+            .add_service(HelperSupervisorServer::new(SupervisorService { shared }))
+            .serve_with_incoming(incoming)
+            .await
+        {
+            tracing::error!(error = %e, "plugin supervisor server failed");
         }
     }))
 }

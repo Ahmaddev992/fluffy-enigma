@@ -32,6 +32,15 @@ use crate::runtime::PluginRuntime;
 /// pacing; this is just the idle heartbeat.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Upper bound on first-connect retries. At spawn time the parent's
+/// listener is by construction "just about to exist" — the helper starts
+/// while the host is still initializing its endpoint — so a single
+/// connect attempt turns a scheduling race into instant helper death
+/// the host cannot see (observed on loaded CI runners, run
+/// 46942540166). Retry until this budget expires, then report the
+/// structured error: bounded, never an infinite hang.
+pub const CONNECT_BUDGET: Duration = Duration::from_secs(10);
+
 /// Parse an endpoint label as the helper binary receives it on argv:
 /// `unix:<path>`, `pipe:<name>`, or `tcp:<addr>`.
 pub fn parse_endpoint(label: &str) -> Option<SidecarEndpoint> {
@@ -50,9 +59,22 @@ pub fn parse_endpoint(label: &str) -> Option<SidecarEndpoint> {
 /// repeat. Returns only on an unrecoverable transport error — the
 /// structured error message is what the process exits with.
 pub async fn run_session(endpoint: SidecarEndpoint, helper_version: &str) -> Result<(), String> {
-    let channel = connect_channel(endpoint)
-        .await
-        .map_err(|e| format!("connect to host failed: {e}"))?;
+    // Bounded retry on the first connect: the parent's endpoint may not
+    // be accepting yet at spawn time (parent and helper start
+    // concurrently). Exhausting the budget is an unrecoverable transport
+    // error, same as any other connect failure.
+    let started = std::time::Instant::now();
+    let channel = loop {
+        match connect_channel(endpoint.clone()).await {
+            Ok(channel) => break channel,
+            Err(e) => {
+                if started.elapsed() >= CONNECT_BUDGET {
+                    return Err(format!("connect to host failed: {e}"));
+                }
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        }
+    };
     let mut client = HelperSupervisorClient::new(channel);
     loop {
         match client
