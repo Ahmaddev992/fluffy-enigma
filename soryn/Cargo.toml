@@ -20,6 +20,10 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 thiserror = "1.0"
 tracing = "0.1"
+iced = "0.13"
+wgpu = "24"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
 
 # SORYN stage-0 spine: local-first, on-device desktop AI environment.
 # Each crate below is a component from the architecture spec (soryn/README.md).
