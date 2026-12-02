@@ -4675,11 +4675,13 @@ name = "soryn-fsevents"
 version = "0.1.0"
 dependencies = [
  "pollster",
+ "serde",
  "serde_json",
  "soryn-core",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -158,6 +158,8 @@ jobs:
 
       # Stage-2 D3: compile-test the helper-process sandbox path (restricted
       # token, job object, protected DACL) and the named-pipe transports.
+      # Stage-3 D3: compile-test the fallback watcher's windows-rs paths
+      # (USN journal, ReadDirectoryChangesW hints, FRN probe).
       # Runtime hardening cannot run on ubuntu CI (see the sandbox module
       # doc); on the msvc leg the host target IS x86_64-pc-windows-msvc, so
       # a plain check compiles the windows path natively. The ubuntu job
@@ -167,4 +169,4 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin:$PATH"
-          cargo check -p soryn-ipc -p soryn-lab -p soryn-plugins
+          cargo check -p soryn-ipc -p soryn-lab -p soryn-plugins -p soryn-fsevents
