@@ -1,0 +1,13 @@
+[package]
+name = "soryn-ipc"
+description = "SORYN interop layer: C ABI v1 definitions, tonic control plane, shm ring library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

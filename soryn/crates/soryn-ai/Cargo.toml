@@ -1,0 +1,13 @@
+[package]
+name = "soryn-ai"
+description = "SORYN AI backends: ort/ONNX encoders and Candle generation behind the ModelBackend trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

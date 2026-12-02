@@ -1,0 +1,50 @@
+name: soryn
+
+on:
+  pull_request:
+    paths:
+      - "soryn/**"
+      - ".github/workflows/soryn.yml"
+  push:
+    paths:
+      - "soryn/**"
+      - ".github/workflows/soryn.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  soryn:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: soryn
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo (scoped to soryn/)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: soryn
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Test
+        run: cargo test --workspace

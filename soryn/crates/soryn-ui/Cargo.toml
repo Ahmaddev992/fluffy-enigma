@@ -1,0 +1,13 @@
+[package]
+name = "soryn-ui"
+description = "SORYN shell: iced widgets plus the cinematic wgpu scene renderer, plan/execute/result visualization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
