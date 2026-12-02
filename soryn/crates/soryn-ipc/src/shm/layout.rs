@@ -44,10 +44,14 @@ pub mod schema_id {
     pub const ENVELOPE: u32 = 1;
     /// Search request/response payload (see `soryn/schemas/search.fbs`).
     pub const SEARCH: u32 = 2;
+    /// Lab bulk tensor batch, stage-2 D4 (see `soryn/schemas/lab_tensor.fbs`).
+    /// Bulk lab data rides the shm rings; `soryn.lab.v1` gRPC stays
+    /// control-rate only (one job per channel).
+    pub const LAB_TENSOR: u32 = 3;
 
     /// Whether `id` is a schema this build knows how to name.
     pub fn known(id: u32) -> bool {
-        matches!(id, ENVELOPE | SEARCH)
+        matches!(id, ENVELOPE | SEARCH | LAB_TENSOR)
     }
 
     /// Human-readable name for logs and tests; `unknown` for ids the
@@ -56,6 +60,7 @@ pub mod schema_id {
         match id {
             ENVELOPE => "payload.Envelope",
             SEARCH => "search",
+            LAB_TENSOR => "soryn.lab.TensorBatch",
             _ => "unknown",
         }
     }
@@ -492,6 +497,12 @@ mod tests {
     fn schema_ids_are_known_and_named() {
         assert!(schema_id::known(schema_id::ENVELOPE));
         assert!(schema_id::known(schema_id::SEARCH));
+        // Stage-2 D4: lab bulk tensors ride the rings with their own id.
+        assert!(schema_id::known(schema_id::LAB_TENSOR));
+        assert_eq!(
+            schema_id::name(schema_id::LAB_TENSOR),
+            "soryn.lab.TensorBatch"
+        );
         assert!(!schema_id::known(999));
         assert_eq!(schema_id::name(999), "unknown");
     }

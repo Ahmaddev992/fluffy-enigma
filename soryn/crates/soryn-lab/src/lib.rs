@@ -29,11 +29,15 @@
 //! `OpenChannel` grant with FlatBuffers schema ids >= 3 (one job per
 //! channel, spec "The Interop Layer").
 
+pub mod capability;
 pub mod client;
 pub mod clock;
 pub mod endpoint;
 pub mod error;
 pub mod mock;
+#[cfg(feature = "mojo")]
+pub mod mojo;
+pub mod pipelines;
 pub mod process;
 pub mod restart;
 pub mod sidecar;
@@ -45,6 +49,10 @@ pub mod sidecar;
 pub(crate) type LabFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
+pub use capability::{
+    lab_backend_from_env, register_lab_capabilities, LabBackend, SidecarLab, UnavailableLab,
+    DETECT_ANOMALIES_CAPABILITY, LAB_ENDPOINT_ENV, RANK_CAPABILITY, USAGE_ANALYTICS_CAPABILITY,
+};
 pub use client::{LabClient, LAB_SERVICE_NAME};
 pub use clock::{FakeSleeper, Sleeper, TokioSleeper};
 pub use endpoint::SidecarEndpoint;

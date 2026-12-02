@@ -1,12 +1,14 @@
-# SORYN lab Julia spike (stage-2 D1)
+# SORYN lab Julia service (stage-2 D1 transport, D4 pipelines)
 
-Julia gRPC interop probe for the soryn-lab sidecar contract: a Julia server
-speaking `soryn.lab.v1` (plus `grpc.health.v1`), round-tripped by the tonic
-client in `crates/soryn-lab/tests/julia_roundtrip.rs`.
+Julia gRPC service for the soryn-lab sidecar contract: it serves
+`soryn.lab.v1` — the D1 `Echo` probe (fail_with, monotonic sequence) and the
+D4 pipelines `UsageAnalytics`, `DetectAnomalies`, `Rank` as a Julia mirror of
+the reference implementations in `crates/soryn-lab/src/pipelines.rs` — plus
+`grpc.health.v1`. Round-tripped by the tonic tests in
+`crates/soryn-lab/tests/julia_roundtrip.rs`.
 
-This is the D1 GO/NO-GO gate. It proves the Julia gRPC stack
-(gRPCServer.jl + ProtoBuf.jl `protojl` codegen) interops with tonic before
-D4 builds pipelines on it.
+The D1 GO/NO-GO gate (Julia 1.11.7, gRPCServer.jl + ProtoBuf.jl interop with
+tonic) was passed in PR #15; the D4 handlers extend that proven transport.
 
 ## Verdict recorded this session (GO)
 

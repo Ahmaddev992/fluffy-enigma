@@ -36,6 +36,12 @@ pub enum LabError {
 
     #[error("sidecar suspended: {message}")]
     Suspended { message: String },
+
+    /// The configured lab backend cannot serve (no sidecar, bad endpoint,
+    /// experimental backend not built) — the degraded-but-typed answer the
+    /// capabilities return instead of a panic (degradation is the design).
+    #[error("lab backend unavailable: {reason}")]
+    Unavailable { reason: String },
 }
 
 impl LabError {
@@ -104,6 +110,7 @@ impl LabError {
             LabError::Timeout { .. } => "timeout",
             LabError::Shutdown => "shutdown",
             LabError::Suspended { .. } => "suspended",
+            LabError::Unavailable { .. } => "unavailable",
         }
     }
 
