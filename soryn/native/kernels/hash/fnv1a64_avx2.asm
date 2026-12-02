@@ -25,15 +25,15 @@ global soryn_fnv1a64_avx2
 soryn_fnv1a64_avx2:
     mov     rax, 0xcbf29ce484222325     ; FNV offset basis (imm64)
     mov     r9, 0x100000001b3           ; FNV prime (imm64, load once)
-    xor     rcx, rcx                    ; index
-    test    ARG_LEN, ARG_LEN
+    xor     r10, r10                    ; index (r10 is not an argument
+    test    ARG_LEN, ARG_LEN            ; register in either ABI)
     jz      .done
 .loop:
-    movzx   r8d, byte [rcx + ARG_DATA]
+    movzx   r8d, byte [r10 + ARG_DATA]
     xor     rax, r8
     imul    rax, r9
-    inc     rcx
-    cmp     rcx, ARG_LEN
+    inc     r10
+    cmp     r10, ARG_LEN
     jb      .loop
 .done:
     ret
