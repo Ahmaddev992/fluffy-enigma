@@ -148,7 +148,7 @@ jobs:
       - name: cargo build soryn-native --features simd-nasm (${{ matrix.family }})
         run: |
           set -euo pipefail
-          export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE}/.cargo")/bin:$PATH"
+          export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin:$PATH"
           cargo --version
           if [ "${{ matrix.family }}" = "mingw" ]; then
             cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-gnu
