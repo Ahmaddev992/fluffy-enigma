@@ -7,6 +7,7 @@ members = [
     "crates/soryn-automation",
     "crates/soryn-ui",
     "crates/soryn-native",
+    "crates/soryn-plugins",
 ]
 
 [workspace.package]

@@ -1,0 +1,20 @@
+[package]
+name = "soryn-plugins"
+description = "SORYN third-party plugin host: Rhai runtime, manifest-first capability grants, app.v1 facade, quotas, structured suspension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+rhai = { version = "1.27", default-features = false, features = ["std", "no_module", "serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+soryn-core = { path = "../soryn-core" }
+thiserror.workspace = true
+toml = "0.8"
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
