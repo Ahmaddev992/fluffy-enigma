@@ -4324,6 +4324,7 @@ dependencies = [
 name = "soryn-ipc"
 version = "0.1.0"
 dependencies = [
+ "memmap2",
  "prost",
  "thiserror 1.0.69",
  "tokio",

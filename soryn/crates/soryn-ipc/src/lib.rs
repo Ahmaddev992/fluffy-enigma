@@ -5,7 +5,9 @@
 //!   the automation host. No cross-process calls, nothing that can block.
 //! - **gRPC control plane** ([`control`]) — lifecycle, capability
 //!   negotiation, and the shm handshake. Bulk buffers never flow here.
-//! - **Shared memory** — stage 1; nothing in this crate maps a region yet.
+//! - **Shared memory** ([`shm`]) — stage 1: one cross-process SPSC ring
+//!   per channel behind the `OpenChannel` grant, with epoch/generation
+//!   stamps, a producer heartbeat, and per-stream backpressure.
 //!
 //! The generated protobuf/tonic code is committed under [`controlpb`] so
 //! builds never require `protoc`; regenerate it only when the `.proto`
@@ -14,6 +16,8 @@
 pub mod abi;
 pub mod control;
 pub mod controlpb;
+pub mod shm;
 
 pub use abi::{abi_compatible, Channel, IpcError, ABI_VERSION};
 pub use control::{ControlState, PROTO_VERSION};
+pub use shm::{RingConsumer, RingCore, RingPolicy, RingProducer, ShmMapping};
