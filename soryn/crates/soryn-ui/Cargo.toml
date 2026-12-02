@@ -14,6 +14,13 @@ serde_json.workspace = true
 soryn-ai = { path = "../soryn-ai" }
 soryn-native = { path = "../soryn-native" }
 soryn-core = { path = "../soryn-core" }
+# Stage-2 assembly (D6): lab capabilities register into the shell registry
+# (soryn-lab), and the registry-backed automation/plugin bridges
+# (`backend::bridges`) implement the orchestrator side of the scripting
+# hosts' capability traits — the "automatic use" wiring.
+soryn-automation = { path = "../soryn-automation" }
+soryn-lab = { path = "../soryn-lab" }
+soryn-plugins = { path = "../soryn-plugins" }
 iced.workspace = true
 wgpu.workspace = true
 pollster.workspace = true

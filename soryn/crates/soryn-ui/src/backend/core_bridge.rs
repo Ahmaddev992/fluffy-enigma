@@ -202,6 +202,16 @@ pub fn stage1_registry(
     )
     .expect("vision.extract_text must register");
 
+    // Stage-2 lab capabilities (D4/D6): the three analytics pipelines are
+    // plannable shell work, each gated by its own `lab.*` scope granted
+    // through the approval flow. Without a configured sidecar
+    // (`SORYN_LAB_ENDPOINT`) they register behind the unavailable stub —
+    // the catalog is identical either way; a call degrades into a typed
+    // `lab.unavailable:` failure, never a panic (degradation is the
+    // design).
+    soryn_lab::register_lab_capabilities(&registry, soryn_lab::lab_backend_from_env())
+        .expect("lab capabilities must register");
+
     // Flagged stub, unchanged from stage 0 except its description.
     let chat = soryn_core::RegisteredCapability::new(
         soryn_core::CapabilityMetadata::new(

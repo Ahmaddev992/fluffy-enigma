@@ -11,6 +11,7 @@ use std::pin::Pin;
 
 use serde_json::Value;
 
+pub mod bridges;
 pub mod core_bridge;
 
 /// One search result from the local index.

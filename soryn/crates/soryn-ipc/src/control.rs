@@ -414,7 +414,9 @@ impl Rpc for RpcService {
         if self.state.channel(&req.channel).is_none() {
             return Err(ControlError::ChannelNotOpen { name: req.channel }.to_status());
         }
-        // Stage-0 echo: the kernel dispatch replaces this in stage 1.
+        // Stage-0 echo: the C ABI dispatch (soryn_call) replaced kernel
+        // dispatch in stage 1; this gRPC echo remains as the channel-rule
+        // probe — bulk data still never rides the control plane.
         Ok(Response::new(CallResponse {
             payload: req.payload,
         }))
