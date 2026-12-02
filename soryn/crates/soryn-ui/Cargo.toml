@@ -8,6 +8,14 @@ authors.workspace = true
 
 [dependencies]
 thiserror.workspace = true
-
-[dev-dependencies]
+serde_json.workspace = true
+soryn-core = { path = "../soryn-core" }
+iced.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
 tokio.workspace = true
+
+[[bin]]
+name = "soryn-ui"
+path = "src/main.rs"

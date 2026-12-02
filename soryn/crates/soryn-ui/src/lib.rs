@@ -1,8 +1,22 @@
 //! SORYN UI — iced shell + cinematic wgpu scene renderer.
 //!
-//! Stage 0 stub: the two-renderer split (shell widgets on iced, scene layer
-//! on wgpu) lands in follow-up stage-0 PRs. Scene rendering never blocks
-//! input handling; one monotonic clock drives all animation.
+//! Layering, outermost to innermost:
+//! - `scene`   — the independent wgpu renderer + pure model; owns its own
+//!   frame loop, knows nothing about the shell.
+//! - `backend` — the [`backend::ShellBackend`] trait bridging to soryn-core;
+//!   in-process for stage 0, tonic control plane later.
+//! - `view`    — plain, widget-free state machines (unit-testable).
+//! - `shell`   — the iced projection of the view-models.
+//! - `headless` — a displayless session runner for smoke runs.
+//!
+//! Scene rendering never blocks input handling; one monotonic clock drives
+//! all animation.
+
+pub mod backend;
+pub mod headless;
+pub mod scene;
+pub mod shell;
+pub mod view;
 
 /// Render-layer identity for the two-renderer split.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,14 +60,5 @@ mod tests {
         assert_eq!(layer_owner("input"), Ok(Layer::Shell));
         assert_eq!(layer_owner("ambient"), Ok(Layer::Scene));
         assert!(layer_owner("nonsense").is_err());
-    }
-
-    #[tokio::test]
-    async fn async_smoke() {
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await
-        })
-        .await
-        .expect("runtime responsive");
     }
 }
