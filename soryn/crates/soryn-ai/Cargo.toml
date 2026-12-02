@@ -8,6 +8,11 @@ authors.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# The real `search.query` capability registers through soryn-core's
+# registry (owning-crate registration, stage-1 spec).
+soryn-core = { path = "../soryn-core" }
+serde_json.workspace = true
+pollster.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

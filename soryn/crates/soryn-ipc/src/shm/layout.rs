@@ -309,6 +309,38 @@ pub fn read_record(storage: &[u8], pos: u64) -> Result<(u64, u32, Vec<u8>), IpcE
     Ok((frame, schema_id, payload))
 }
 
+/// Read one record frame's header at `pos` — no payload copy.
+///
+/// Returns `(bytes_consumed, schema_id, payload_len)` with the same
+/// framing [`read_record`] speaks: a wrap marker resolves to
+/// `consumed == skip_end_mark(storage, pos)`, schema `0`, len `0`. The
+/// payload lives at `pos % capacity + 8` for the `payload_len` bytes that
+/// follow — the zero-copy reader (`shm::ZeroCopyFrame`) borrows it from
+/// exactly there.
+pub fn read_frame_header(storage: &[u8], pos: u64) -> Result<(u64, u32, usize), IpcError> {
+    let capacity = storage.len() as u64;
+    let index = pos % capacity;
+    let tail = capacity - index;
+    if tail < MIN_FRAME {
+        return Err(corrupt("record header straddles the ring end"));
+    }
+    let at = index as usize;
+    let len = u32::from_ne_bytes(storage[at..at + 4].try_into().unwrap());
+    if len == END_MARK {
+        return Ok((tail, 0, 0));
+    }
+    let schema_id = u32::from_ne_bytes(storage[at + 4..at + 8].try_into().unwrap());
+    let mtu = mtu_of(capacity);
+    if len as u64 > mtu {
+        return Err(corrupt("record length exceeds the ring MTU"));
+    }
+    let frame = frame_size(len as usize);
+    if frame > tail {
+        return Err(corrupt("record frame straddles the ring end"));
+    }
+    Ok((frame, schema_id, len as usize))
+}
+
 /// Whether a wrap marker sits at `pos` (call only when a record is known
 /// to be there — the positions say the ring is not drained).
 pub fn is_end_mark(storage: &[u8], pos: u64) -> bool {

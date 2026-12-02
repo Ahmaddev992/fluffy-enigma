@@ -1,10 +1,12 @@
-//! In-process [`ShellBackend`] over soryn-core: the stage-0 transport.
+//! In-process [`ShellBackend`] over soryn-core: the stage-1 transport.
 //!
 //! Search and chat are capability invocations (`search.query`,
-//! `chat.respond`) — soryn-ai registers the real implementations; the UI
-//! never links AI internals. Intents run the full executor loop so the
-//! plan/execute/result strip shows exactly what core did, permissions
-//! included.
+//! `chat.respond`). Since D4 the capabilities come from their owning
+//! crates — soryn-ai registers the real hybrid search, soryn-native the
+//! kernel capabilities — and this bridge only assembles the registry
+//! ([`stage1_registry`]); `chat.respond` stays a flagged stub. Intents
+//! run the full executor loop so the plan/execute/result strip shows
+//! exactly what core did, permissions included.
 
 use std::sync::Arc;
 
@@ -20,8 +22,10 @@ use super::{
 /// it, and the one the shell's own session is granted at startup.
 pub const SHELL_SCOPE: &str = "shell.ui";
 
-/// Registry capability names the shell drives.
-pub const SEARCH_CAPABILITY: &str = "search.query";
+/// Registry capability names the shell drives. `search.query` is owned by
+/// soryn-ai (single source of truth); `chat.respond` is still the shell's
+/// flagged stage-0 stub.
+pub const SEARCH_CAPABILITY: &str = soryn_ai::SEARCH_CAPABILITY;
 pub const CHAT_CAPABILITY: &str = "chat.respond";
 
 /// In-process backend: everything through soryn-core's published API.
@@ -136,48 +140,32 @@ impl ShellBackend for CoreBackend {
     }
 }
 
-/// Stage-0 registry: the shell's own stub capabilities, standing in until
-/// soryn-ai registers real search/chat implementations. Stub outputs are
-/// structured exactly like the real contract, so the shell and the parsers
-/// are exercised end to end.
-pub fn stage0_registry() -> Arc<soryn_core::CapabilityRegistry> {
+/// Stage-1 registry: the owning crates' capabilities assembled for the
+/// shell. `search.query` is soryn-ai's real hybrid search (registered by
+/// soryn-ai — the stage-0 UI stub is gone); the kernel capabilities are
+/// registered by soryn-native. `chat.respond` remains a stage-0 stub,
+/// flagged: the real chat is model-gated, out of scope for stage 1.
+pub fn stage1_registry(
+    search_service: Arc<soryn_ai::SearchService>,
+) -> Arc<soryn_core::CapabilityRegistry> {
     let registry = Arc::new(soryn_core::CapabilityRegistry::new());
     let shell = soryn_core::Scope::new(SHELL_SCOPE);
 
-    let search = soryn_core::RegisteredCapability::new(
-        soryn_core::CapabilityMetadata::new(
-            SEARCH_CAPABILITY,
-            "0.1.0",
-            "Hybrid search over the local index (stage-0 stub)",
-        )
-        .requiring(shell.clone()),
-        |input: Value| async move {
-            let query = input["query"].as_str().unwrap_or_default().to_string();
-            Ok(json!({
-                "query": query,
-                "hits": [
-                    {
-                        "path": "~/scans/invoice-0012.pdf",
-                        "score": 0.94,
-                        "snippet": "stage-0 stub hit — local index not wired yet"
-                    },
-                    {
-                        "path": "~/notes/quarterly-summary.md",
-                        "score": 0.61,
-                        "snippet": "stage-0 stub hit — local index not wired yet"
-                    }
-                ]
-            }))
-        },
-    );
+    // Owning-crate registrations (stage-1 locked decision): the UI bridge
+    // only assembles, it never defines another crate's capabilities.
+    soryn_ai::register_search_capability(&registry, search_service, shell)
+        .expect("search.query must register");
+    soryn_native::register_kernel_capabilities(&registry)
+        .expect("kernel capabilities must register");
 
+    // Flagged stub, unchanged from stage 0 except its description.
     let chat = soryn_core::RegisteredCapability::new(
         soryn_core::CapabilityMetadata::new(
             CHAT_CAPABILITY,
             "0.1.0",
-            "Local chat with cited answers (stage-0 stub)",
+            "Local chat with cited answers (STAGE-0 STUB — real chat is model-gated, out of scope for stage 1)",
         )
-        .requiring(shell),
+        .requiring(soryn_core::Scope::new(SHELL_SCOPE)),
         |input: Value| async move {
             let message = input["message"].as_str().unwrap_or_default().to_string();
             Ok(json!({
@@ -189,33 +177,32 @@ pub fn stage0_registry() -> Arc<soryn_core::CapabilityRegistry> {
         },
     );
 
-    if let Err(error) = register_stage0_stubs(registry.clone(), search, chat) {
-        panic!("stage-0 registry stubs must register: {error}");
-    }
+    pollster::block_on(registry.register(chat)).expect("chat stub must register");
     registry
-}
-
-/// Register both stubs; duplicate names are a programming error, surfaced
-/// rather than shadowed (fail-closed, matching the registry's contract).
-fn register_stage0_stubs(
-    registry: Arc<soryn_core::CapabilityRegistry>,
-    search: soryn_core::RegisteredCapability,
-    chat: soryn_core::RegisteredCapability,
-) -> Result<(), CoreError> {
-    pollster::block_on(async move {
-        registry.register(search).await?;
-        registry.register(chat).await?;
-        Ok(())
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soryn_core::{CapabilityRegistry, FallbackPlanner, RegisteredCapability, Scope};
+    use soryn_core::{CapabilityRegistry, FallbackPlanner, Principal, RegisteredCapability, Scope};
+
+    /// A corpus-backed search service, so the tests exercise the real
+    /// soryn-ai capability rather than an empty index.
+    fn corpus_service() -> Arc<soryn_ai::SearchService> {
+        let service = Arc::new(soryn_ai::SearchService::new());
+        service.add_document(
+            "~/scans/invoice-2024-002.pdf",
+            "Invoice 2024-002 from Globex, total due 900",
+        );
+        service.add_document(
+            "~/scans/invoice-2024-001.pdf",
+            "Invoice 2024-001 from Acme Corp, total due 1500",
+        );
+        service
+    }
 
     fn backend() -> CoreBackend {
-        let registry = stage0_registry();
+        let registry = stage1_registry(corpus_service());
         let backend = CoreBackend::new(
             Arc::clone(&registry),
             Arc::new(FallbackPlanner),
@@ -226,11 +213,28 @@ mod tests {
     }
 
     #[test]
-    fn search_returns_stub_hits() {
+    fn search_resolves_through_soryn_ai() {
         let backend = backend();
-        let response = pollster::block_on(backend.search("invoices".to_string())).unwrap();
-        assert_eq!(response.query, "invoices");
-        assert_eq!(response.hits.len(), 2);
+        let response = pollster::block_on(backend.search("globex".to_string())).unwrap();
+        assert_eq!(response.query, "globex");
+        // Only the Globex invoice contains the term; BM25 is lexical,
+        // no stemming.
+        assert_eq!(response.hits.len(), 1);
+        assert_eq!(response.hits[0].path, "~/scans/invoice-2024-002.pdf");
+    }
+
+    #[test]
+    fn kernel_capabilities_are_in_the_shell_catalog() {
+        let backend = backend();
+        let catalog = pollster::block_on(backend.catalog()).unwrap();
+        let names: Vec<&str> = catalog.iter().map(|c| c.name.as_str()).collect();
+        for kernel in [
+            soryn_native::SCAN_TOKENS_CAPABILITY,
+            soryn_native::DOT_F32_CAPABILITY,
+            soryn_native::CHUNK_HASH_CAPABILITY,
+        ] {
+            assert!(names.contains(&kernel), "{kernel} missing from catalog");
+        }
     }
 
     #[test]
@@ -243,7 +247,7 @@ mod tests {
 
     #[test]
     fn search_denied_without_scope() {
-        let registry = stage0_registry();
+        let registry = stage1_registry(corpus_service());
         let backend = CoreBackend::new(
             Arc::clone(&registry),
             Arc::new(FallbackPlanner),
@@ -261,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn intent_plans_and_executes_stub_capability() {
+    fn intent_plans_and_executes_real_search_capability() {
         let backend = backend();
         let report = pollster::block_on(
             backend.submit_intent("run search.query".to_string(), backend.principal().clone()),
@@ -285,7 +289,7 @@ mod tests {
 
     #[test]
     fn missing_capability_is_typed() {
-        // Registry with no stubs at all: the bridge reports the gap
+        // Registry with no capabilities at all: the bridge reports the gap
         // instead of crashing.
         let registry = Arc::new(CapabilityRegistry::new());
         let backend = CoreBackend::new(
@@ -299,7 +303,7 @@ mod tests {
 
     #[test]
     fn custom_capability_registers_and_runs() {
-        let registry = stage0_registry();
+        let registry = stage1_registry(corpus_service());
         let metadata = soryn_core::CapabilityMetadata::new("test.pulse", "0.1.0", "echo test");
         pollster::block_on(registry.register(RegisteredCapability::new(
             metadata,

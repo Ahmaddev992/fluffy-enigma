@@ -20,4 +20,4 @@ pub mod shm;
 
 pub use abi::{abi_compatible, Channel, IpcError, ABI_VERSION};
 pub use control::{ControlState, PROTO_VERSION};
-pub use shm::{RingConsumer, RingCore, RingPolicy, RingProducer, ShmMapping};
+pub use shm::{RingConsumer, RingCore, RingPolicy, RingProducer, ShmMapping, ZeroCopyFrame};
