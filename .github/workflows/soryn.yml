@@ -95,13 +95,18 @@ jobs:
           file fnv1a64_avx2.obj abi_probe.obj
 
       # The ABI probe is compiled per family; each object exports the same
-      # `soryn_abi_version_probe` symbol. A binary must link exactly one
+      # `soryn_abi_version_probe` symbol. Both family-tagged objects are
+      # built in every leg (same source, two provenance tags) so the
+      # mixed-link step below fails on the duplicate symbol it is meant to
+      # catch, never on a missing file. A binary must link exactly one
       # family — a cross-family mix is the failure mode caught below.
-      - name: Compile ABI probe (${{ matrix.family }} family)
+      - name: Compile ABI probe (both family tags)
         run: |
           set -euo pipefail
           g++ -c -std=c++17 -I native/include/ \
-            native/kernels/hash/abi_probe.cpp -o abi_probe_${{ matrix.family }}.obj
+            native/kernels/hash/abi_probe.cpp -o abi_probe_msvc.obj
+          g++ -c -std=c++17 -I native/include/ \
+            native/kernels/hash/abi_probe.cpp -o abi_probe_mingw.obj
 
       # Family link: one C++ probe object per binary, per family. Both
       # matrix legs link with the same UCRT64 g++ so the families differ
@@ -109,7 +114,7 @@ jobs:
       - name: Link per ABI family (${{ matrix.family }})
         run: |
           set -euo pipefail
-          g++ -x c - <<'EOF' -o main_probe.obj
+          g++ -c -x c - <<'EOF' -o main_probe.obj
           #include <stdio.h>
           extern unsigned soryn_abi_version_probe(void);
           int main(void) { printf("abi=%u\n", soryn_abi_version_probe()); return 0; }
