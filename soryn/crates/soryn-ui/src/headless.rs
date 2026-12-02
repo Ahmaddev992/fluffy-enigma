@@ -218,9 +218,12 @@ mod tests {
     #[tokio::test]
     async fn headless_session_completes_end_to_end() {
         let summary = run_session(16, 3).await.unwrap();
-        // Stage-1 registry: search from soryn-ai, kernels from
-        // soryn-native, chat still the flagged shell stub. The registry
-        // lists capabilities sorted by name.
+        // Stage-1 registry plus stage-2 (D5): search from soryn-ai,
+        // kernels from soryn-native, chat still the flagged shell stub,
+        // and the model-backed transcribe/vision capabilities behind
+        // their unavailable stubs (no model directory configured in the
+        // test environment). The registry lists capabilities sorted by
+        // name.
         assert_eq!(
             summary.catalog,
             vec![
@@ -229,6 +232,9 @@ mod tests {
                 soryn_native::DOT_F32_CAPABILITY,
                 soryn_native::SCAN_TOKENS_CAPABILITY,
                 "search.query",
+                soryn_ai::TRANSCRIBE_CAPABILITY,
+                soryn_ai::VISION_EMBED_CAPABILITY,
+                soryn_ai::VISION_OCR_CAPABILITY,
             ]
         );
         // Both seeded invoices contain "invoice"; BM25 is lexical —

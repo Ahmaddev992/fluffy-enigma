@@ -177,6 +177,31 @@ pub fn stage1_registry(
     soryn_native::register_kernel_capabilities(&registry)
         .expect("kernel capabilities must register");
 
+    // Stage-2 model-backed capabilities (D5): transcription and vision
+    // follow the same owning-crate registration pattern. Without a
+    // configured model directory they register behind the unavailable
+    // stub — the catalog is identical either way (degradation is the
+    // design); each capability requires its own scope, granted through
+    // the approval flow like the kernel scopes.
+    soryn_ai::register_transcribe_capability(
+        &registry,
+        soryn_ai::transcription_backend_from_env(),
+        soryn_core::Scope::new(soryn_ai::TRANSCRIBE_CAPABILITY),
+    )
+    .expect("transcribe.audio must register");
+    soryn_ai::register_vision_embed_capability(
+        &registry,
+        soryn_ai::vision_embedding_backend_from_env(),
+        soryn_core::Scope::new(soryn_ai::VISION_EMBED_CAPABILITY),
+    )
+    .expect("vision.embed_image must register");
+    soryn_ai::register_vision_ocr_capability(
+        &registry,
+        soryn_ai::ocr_backend_from_env(),
+        soryn_core::Scope::new(soryn_ai::VISION_OCR_CAPABILITY),
+    )
+    .expect("vision.extract_text must register");
+
     // Flagged stub, unchanged from stage 0 except its description.
     let chat = soryn_core::RegisteredCapability::new(
         soryn_core::CapabilityMetadata::new(

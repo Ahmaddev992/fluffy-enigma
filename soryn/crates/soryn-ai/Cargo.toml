@@ -25,15 +25,38 @@ default = []
 embeddings = ["dep:ort"]
 # Candle chat generation (candle-core + candle-transformers)
 chat = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers"]
+# Whisper transcription (ONNX encoder/decoder + audio decode/resample +
+# the BPE tokenizer). Model files are user-supplied; nothing downloads.
+transcribe = ["dep:ort", "dep:symphonia", "dep:rubato", "dep:tokenizers"]
+# Vision: CLIP image embeddings + PaddleOCR text extraction over ONNX.
+vision = ["dep:ort", "dep:image"]
 
 [dependencies.ort]
-version = "2.0.0-rc.10"
+# Exactly rc.10: the rc series breaks between releases and rc.15 requires
+# a newer rustc than the workspace pin (1.90.0).
+version = "=2.0.0-rc.10"
 optional = true
 default-features = false
 # load-dynamic: the ONNX Runtime shared library is resolved at runtime —
 # no static linking, and a missing onnxruntime DLL degrades to
 # BackendStatus::Unavailable instead of failing the build or the process.
 features = ["std", "load-dynamic"]
+
+[dependencies.symphonia]
+version = "0.5"
+optional = true
+default-features = false
+features = ["wav", "mp3"]
+
+[dependencies.rubato]
+version = "0.16"
+optional = true
+
+[dependencies.image]
+version = "0.25"
+optional = true
+default-features = false
+features = ["png", "jpeg"]
 
 [dependencies.candle-core]
 version = "0.9"

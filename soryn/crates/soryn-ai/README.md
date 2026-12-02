@@ -1,8 +1,9 @@
 # soryn-ai
 
-Local AI backends for SORYN: hybrid search (BM25 + embeddings) and chat
-generation. Everything here runs **fully on-device** — no cloud calls, no
-network at inference time, no model downloads in the default build.
+Local AI backends for SORYN: hybrid search (BM25 + embeddings), chat
+generation, Whisper transcription, and vision (CLIP / OCR). Everything
+here runs **fully on-device** — no cloud calls, no network at inference
+time, no model downloads in the default build.
 
 ## Modules
 
@@ -10,17 +11,22 @@ network at inference time, no model downloads in the default build.
 | ------------- | -------------------------------------------------------------------------------------------- |
 | `bm25`        | In-memory Okapi BM25 lexical index with incremental add/remove and scored queries             |
 | `embeddings`  | `VectorIndex` (cosine similarity) plus the deterministic stage-0 `StubEmbeddingBackend`       |
-| `backend`     | `EmbeddingBackend` / `ChatBackend` traits and the `BackendStatus` degradation contract        |
+| `backend`     | `EmbeddingBackend` / `ChatBackend` / `TranscriptionBackend` / `ImageEmbeddingBackend` / `OcrBackend` traits and the `BackendStatus` degradation contract |
 | `hybrid`      | `HybridSearch` fusing scorer outputs (reciprocal-rank or weighted) with per-scorer weights    |
+| `pipeline`    | Pure pre/post-processing: log-mel spectrogram + FFT, resampling, tokenizer fixtures, CLIP preprocessing, OCR CTC decode |
 | `chat`        | Candle chat generation (`chat` feature only)                                                 |
+| `transcribe`  | Whisper ONNX transcription (`transcribe` feature only)                                       |
+| `vision`      | CLIP image embeddings and PaddleOCR text extraction (`vision` feature only)                  |
 
 ## Feature flags
 
 | Feature      | Pulls in                              | What it enables                                                                 |
 | ------------ | ------------------------------------- | ------------------------------------------------------------------------------- |
-| *(default)*  | nothing beyond `thiserror`            | BM25, `VectorIndex`, stub embedding backend, hybrid fusion — offline-safe       |
+| *(default)*  | nothing beyond `thiserror`            | BM25, `VectorIndex`, stub embedding backend, hybrid fusion, pure pipelines — offline-safe |
 | `embeddings` | `ort` (ONNX Runtime)                  | Real ONNX embedding encoder; model path configurable, degrades if file absent   |
 | `chat`       | `candle-core`, `candle-transformers`  | Candle chat generation from local safetensors; degrades if model dir absent     |
+| `transcribe` | `ort`, `symphonia`, `rubato`, `tokenizers` | Whisper transcription from PCM samples (log-mel pipeline in Rust); degrades if model dir absent |
+| `vision`     | `ort`, `image`                        | CLIP image embeddings + PaddleOCR text extraction; degrades if model dir absent |
 
 ### Default features (CI / offline-safe)
 
@@ -45,12 +51,36 @@ cargo test -p soryn-ai --features embeddings
 
 # Candle chat — needs a local model dir (default models/chat):
 cargo test -p soryn-ai --features chat
+
+# Whisper + vision — needs a user-supplied model directory each:
+cargo test -p soryn-ai --features transcribe,vision
 ```
 
 Both features compile independently; a machine without the corresponding
 model simply sees the backend report `BackendStatus::Unavailable` with the
 reason. No test asserts a real model's output — only the degradation
 paths, which run on default features in CI.
+
+## Transcription & vision models (stage 2)
+
+The `transcribe` and `vision` features ride ONNX Runtime with
+`load-dynamic` (same as `embeddings`): the shared library resolves at
+runtime — point `ORT_DYLIB_PATH` at it when it is not next to the
+executable. Model files are **user-supplied; SORYN never downloads**.
+Each feature reads a model directory from an env var, registered as
+plannable, permission-gated registry capabilities in either case:
+
+| Capability            | Feature      | Env var                       | Expected files in the directory |
+| --------------------- | ------------ | ----------------------------- | ------------------------------- |
+| `transcribe.audio`    | `transcribe` | `SORYN_TRANSCRIBE_MODEL_DIR`  | `encoder_model.onnx`, `decoder_model.onnx`, `tokenizer.json` (onnx-community/whisper-{tiny,base} ONNX export layout) |
+| `vision.embed_image`  | `vision`     | `SORYN_VISION_MODEL_DIR`      | `visual.onnx` (CLIP vision-tower-only export), `visual_projection.bin` (u32 hidden, u32 embed, then hidden×embed f32) |
+| `vision.extract_text` | `vision`     | `SORYN_VISION_MODEL_DIR`      | `det.onnx`, `rec.onnx`, `charset.txt` (PaddleOCR detector + recognizer export; charset's first line is the blank class) |
+
+When the env var is unset (or a file is missing) the backend reports
+`BackendStatus::Unavailable` with the first missing dependency named —
+model file or ONNX Runtime library. The capabilities still appear in the
+registry catalog and fail with typed errors carrying that reason; they
+never panic and never fetch anything.
 
 ## Degradation contract
 
