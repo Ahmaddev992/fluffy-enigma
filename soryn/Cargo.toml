@@ -6,6 +6,7 @@ members = [
     "crates/soryn-ai",
     "crates/soryn-automation",
     "crates/soryn-ui",
+    "crates/soryn-native",
 ]
 
 [workspace.package]

@@ -1,0 +1,15 @@
+[package]
+name = "soryn-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# Compile the hand-written NASM kernels via direct `nasm` invocation.
+# Pure-Rust scalar fallbacks are always built; this feature only adds the
+# SIMD objects. CI enables it where NASM is installed.
+simd-nasm = []
+
+[dependencies]
