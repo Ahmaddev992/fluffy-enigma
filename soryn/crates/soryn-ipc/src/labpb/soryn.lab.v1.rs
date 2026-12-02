@@ -21,6 +21,159 @@ pub struct EchoResponse {
     #[prost(uint64, tag = "2")]
     pub sequence: u64,
 }
+/// One usage event: what happened (`kind`) and when (`timestamp_ms`).
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageEvent {
+    #[prost(string, tag = "1")]
+    pub kind: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub timestamp_ms: u64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UsageAnalyticsRequest {
+    #[prost(message, repeated, tag = "1")]
+    pub events: ::prost::alloc::vec::Vec<UsageEvent>,
+    /// Histogram bucket width in milliseconds. 0 = no histogram, counts only.
+    #[prost(uint64, tag = "2")]
+    pub bucket_ms: u64,
+}
+/// Count for one event kind. Responses sort these by `kind` in byte order —
+/// a deterministic output shape every backend implementation must match.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KindCount {
+    #[prost(string, tag = "1")]
+    pub kind: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub count: u64,
+}
+/// One histogram bucket, covering \[start_ms, start_ms + bucket_ms). Only
+/// non-empty buckets are reported, sorted by start_ms.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageBucket {
+    #[prost(uint64, tag = "1")]
+    pub start_ms: u64,
+    #[prost(uint64, tag = "2")]
+    pub count: u64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UsageAnalyticsResponse {
+    /// Total events considered (equals sum(counts)).
+    #[prost(uint64, tag = "1")]
+    pub total: u64,
+    /// Per-kind counts, sorted by kind (byte order).
+    #[prost(message, repeated, tag = "2")]
+    pub counts: ::prost::alloc::vec::Vec<KindCount>,
+    /// Non-empty histogram buckets sorted by start_ms; empty when bucket_ms = 0.
+    #[prost(message, repeated, tag = "3")]
+    pub buckets: ::prost::alloc::vec::Vec<UsageBucket>,
+}
+/// One observation: a value sampled at a time.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct AnomalySample {
+    #[prost(double, tag = "1")]
+    pub value: f64,
+    #[prost(uint64, tag = "2")]
+    pub timestamp_ms: u64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AnomalyRequest {
+    #[prost(message, repeated, tag = "1")]
+    pub samples: ::prost::alloc::vec::Vec<AnomalySample>,
+    /// Injected clock: the detection anchor. Samples with
+    /// timestamp_ms > now_ms are future observations and never enter the
+    /// baseline (they cannot be anomalies relative to a window that ends now).
+    #[prost(uint64, tag = "2")]
+    pub now_ms: u64,
+    /// Baseline window (now_ms - window_ms, now_ms\]. 0 = every sample at or
+    /// before now_ms.
+    #[prost(uint64, tag = "3")]
+    pub window_ms: u64,
+    /// A baseline sample whose |z| >= min_z is an anomaly. Typical 3.0.
+    #[prost(double, tag = "4")]
+    pub min_z: f64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct AnomalyHit {
+    /// Position of the sample in the request list, so callers can point back.
+    #[prost(uint32, tag = "1")]
+    pub index: u32,
+    #[prost(double, tag = "2")]
+    pub value: f64,
+    #[prost(double, tag = "3")]
+    pub z: f64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AnomalyResponse {
+    /// Baseline mean.
+    #[prost(double, tag = "1")]
+    pub mean: f64,
+    /// Baseline population standard deviation. 0 when the baseline is empty
+    /// or every value is identical — in both cases there are no anomalies
+    /// (division is never performed on a zero spread).
+    #[prost(double, tag = "2")]
+    pub stddev: f64,
+    /// Baseline anomalies, sorted by index. Empty when the baseline is empty
+    /// or stddev == 0.
+    #[prost(message, repeated, tag = "3")]
+    pub anomalies: ::prost::alloc::vec::Vec<AnomalyHit>,
+}
+/// One rankable item: an id, a relevance in \[0, 1\], and when it last changed.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RankItem {
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(double, tag = "2")]
+    pub relevance: f64,
+    #[prost(uint64, tag = "3")]
+    pub updated_ms: u64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RankRequest {
+    #[prost(message, repeated, tag = "1")]
+    pub items: ::prost::alloc::vec::Vec<RankItem>,
+    /// Injected clock: recency is measured against this, never a wall clock.
+    #[prost(uint64, tag = "2")]
+    pub now_ms: u64,
+    /// Exponential recency half-life in milliseconds:
+    /// score = relevance * 2^(-age / half_life_ms), age = max(0, now_ms -
+    /// updated_ms) (an item updated in the future has age 0). 0 = no decay.
+    #[prost(uint64, tag = "3")]
+    pub half_life_ms: u64,
+    /// Maximum hits returned. 0 = all items.
+    #[prost(uint32, tag = "4")]
+    pub limit: u32,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RankedHit {
+    /// 1-based position in the result order.
+    #[prost(uint32, tag = "1")]
+    pub rank: u32,
+    #[prost(string, tag = "2")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(double, tag = "3")]
+    pub score: f64,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RankResponse {
+    /// Sorted by score descending; equal scores break ties by id ascending
+    /// (byte order), so the order is total and deterministic. Truncated to
+    /// `limit` when limit > 0.
+    #[prost(message, repeated, tag = "1")]
+    pub hits: ::prost::alloc::vec::Vec<RankedHit>,
+}
 /// Generated client implementations.
 pub mod lab_client {
     #![allow(
@@ -136,6 +289,79 @@ pub mod lab_client {
             req.extensions_mut().insert(GrpcMethod::new("soryn.lab.v1.Lab", "Echo"));
             self.inner.unary(req, path, codec).await
         }
+        /// Usage analytics over a supplied event list (stage-2 D4). Events carry
+        /// their own timestamps; the service reads no wall clock.
+        pub async fn usage_analytics(
+            &mut self,
+            request: impl tonic::IntoRequest<super::UsageAnalyticsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::UsageAnalyticsResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/soryn.lab.v1.Lab/UsageAnalytics",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("soryn.lab.v1.Lab", "UsageAnalytics"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Anomaly detection (stage-2 D4). The clock is injected from the request
+        /// (`now_ms`) — determinism is specified against that field, never against
+        /// a wall clock (fake-clock acceptance).
+        pub async fn detect_anomalies(
+            &mut self,
+            request: impl tonic::IntoRequest<super::AnomalyRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnomalyResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/soryn.lab.v1.Lab/DetectAnomalies",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("soryn.lab.v1.Lab", "DetectAnomalies"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Recency-weighted ranking (stage-2 D4). Clock injected via `now_ms`,
+        /// same rule as DetectAnomalies.
+        pub async fn rank(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RankRequest>,
+        ) -> std::result::Result<tonic::Response<super::RankResponse>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static("/soryn.lab.v1.Lab/Rank");
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new("soryn.lab.v1.Lab", "Rank"));
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -161,6 +387,28 @@ pub mod lab_server {
             &self,
             request: tonic::Request<super::EchoRequest>,
         ) -> std::result::Result<tonic::Response<super::EchoResponse>, tonic::Status>;
+        /// Usage analytics over a supplied event list (stage-2 D4). Events carry
+        /// their own timestamps; the service reads no wall clock.
+        async fn usage_analytics(
+            &self,
+            request: tonic::Request<super::UsageAnalyticsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::UsageAnalyticsResponse>,
+            tonic::Status,
+        >;
+        /// Anomaly detection (stage-2 D4). The clock is injected from the request
+        /// (`now_ms`) — determinism is specified against that field, never against
+        /// a wall clock (fake-clock acceptance).
+        async fn detect_anomalies(
+            &self,
+            request: tonic::Request<super::AnomalyRequest>,
+        ) -> std::result::Result<tonic::Response<super::AnomalyResponse>, tonic::Status>;
+        /// Recency-weighted ranking (stage-2 D4). Clock injected via `now_ms`,
+        /// same rule as DetectAnomalies.
+        async fn rank(
+            &self,
+            request: tonic::Request<super::RankRequest>,
+        ) -> std::result::Result<tonic::Response<super::RankResponse>, tonic::Status>;
     }
     #[derive(Debug)]
     pub struct LabServer<T> {
@@ -266,6 +514,137 @@ pub mod lab_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = EchoSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/soryn.lab.v1.Lab/UsageAnalytics" => {
+                    #[allow(non_camel_case_types)]
+                    struct UsageAnalyticsSvc<T: Lab>(pub Arc<T>);
+                    impl<
+                        T: Lab,
+                    > tonic::server::UnaryService<super::UsageAnalyticsRequest>
+                    for UsageAnalyticsSvc<T> {
+                        type Response = super::UsageAnalyticsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::UsageAnalyticsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Lab>::usage_analytics(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = UsageAnalyticsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/soryn.lab.v1.Lab/DetectAnomalies" => {
+                    #[allow(non_camel_case_types)]
+                    struct DetectAnomaliesSvc<T: Lab>(pub Arc<T>);
+                    impl<T: Lab> tonic::server::UnaryService<super::AnomalyRequest>
+                    for DetectAnomaliesSvc<T> {
+                        type Response = super::AnomalyResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::AnomalyRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Lab>::detect_anomalies(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DetectAnomaliesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/soryn.lab.v1.Lab/Rank" => {
+                    #[allow(non_camel_case_types)]
+                    struct RankSvc<T: Lab>(pub Arc<T>);
+                    impl<T: Lab> tonic::server::UnaryService<super::RankRequest>
+                    for RankSvc<T> {
+                        type Response = super::RankResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RankRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Lab>::rank(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RankSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

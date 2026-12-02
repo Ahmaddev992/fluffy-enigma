@@ -7,8 +7,14 @@ use soryn_ipc::labpb::health::health_check_response::ServingStatus;
 use soryn_ipc::labpb::health::health_client::HealthClient;
 use soryn_ipc::labpb::health::HealthCheckRequest;
 use soryn_ipc::labpb::lab::lab_client::LabClient as LabServiceClient;
+use soryn_ipc::labpb::lab::AnomalyRequest;
+use soryn_ipc::labpb::lab::AnomalyResponse;
 use soryn_ipc::labpb::lab::EchoRequest;
 use soryn_ipc::labpb::lab::EchoResponse;
+use soryn_ipc::labpb::lab::RankRequest;
+use soryn_ipc::labpb::lab::RankResponse;
+use soryn_ipc::labpb::lab::UsageAnalyticsRequest;
+use soryn_ipc::labpb::lab::UsageAnalyticsResponse;
 use tonic::transport::Channel;
 use tonic::Request;
 
@@ -62,6 +68,43 @@ impl LabClient {
         self.lab
             .clone()
             .echo(Request::new(request))
+            .await
+            .map(|response| response.into_inner())
+            .map_err(|status| LabError::rpc(&self.endpoint, status))
+    }
+
+    /// Usage analytics over a supplied event list (D4). The clock lives in
+    /// the request — no wall clock is consulted anywhere on this path.
+    pub async fn usage_analytics(
+        &self,
+        request: UsageAnalyticsRequest,
+    ) -> Result<UsageAnalyticsResponse, LabError> {
+        self.lab
+            .clone()
+            .usage_analytics(Request::new(request))
+            .await
+            .map(|response| response.into_inner())
+            .map_err(|status| LabError::rpc(&self.endpoint, status))
+    }
+
+    /// Anomaly detection with the clock injected via `now_ms` (D4).
+    pub async fn detect_anomalies(
+        &self,
+        request: AnomalyRequest,
+    ) -> Result<AnomalyResponse, LabError> {
+        self.lab
+            .clone()
+            .detect_anomalies(Request::new(request))
+            .await
+            .map(|response| response.into_inner())
+            .map_err(|status| LabError::rpc(&self.endpoint, status))
+    }
+
+    /// Recency-weighted ranking with the clock injected via `now_ms` (D4).
+    pub async fn rank(&self, request: RankRequest) -> Result<RankResponse, LabError> {
+        self.lab
+            .clone()
+            .rank(Request::new(request))
             .await
             .map(|response| response.into_inner())
             .map_err(|status| LabError::rpc(&self.endpoint, status))

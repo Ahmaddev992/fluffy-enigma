@@ -4096,7 +4096,7 @@ dependencies = [
  "once_cell",
  "rhai_codegen",
  "serde",
- "smallvec",
+ "smallvec 1.16.6",
  "smartstring",
  "thin-vec",
  "web-time",
@@ -4489,6 +4489,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "smallvec"
+version = "2.0.0-alpha.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51d44cfb396c3caf6fbfd0ab422af02631b69ddd96d2eff0b0f0724f9024051b"
+
+[[package]]
 name = "smartstring"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4498,12 +4504,6 @@ dependencies = [
  "static_assertions",
  "version_check",
 ]
-
-[[package]]
-name = "smallvec"
-version = "2.0.0-alpha.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51d44cfb396c3caf6fbfd0ab422af02631b69ddd96d2eff0b0f0724f9024051b"
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -4678,7 +4678,10 @@ name = "soryn-lab"
 version = "0.1.0"
 dependencies = [
  "hyper-util",
+ "pollster",
  "prost",
+ "serde_json",
+ "soryn-core",
  "soryn-ipc",
  "thiserror 1.0.69",
  "tokio",

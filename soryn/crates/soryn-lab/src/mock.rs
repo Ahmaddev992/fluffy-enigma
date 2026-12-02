@@ -21,8 +21,14 @@ use soryn_ipc::labpb::health::HealthCheckRequest;
 use soryn_ipc::labpb::health::HealthCheckResponse;
 use soryn_ipc::labpb::lab::lab_server::Lab;
 use soryn_ipc::labpb::lab::lab_server::LabServer;
+use soryn_ipc::labpb::lab::AnomalyRequest;
+use soryn_ipc::labpb::lab::AnomalyResponse;
 use soryn_ipc::labpb::lab::EchoRequest;
 use soryn_ipc::labpb::lab::EchoResponse;
+use soryn_ipc::labpb::lab::RankRequest;
+use soryn_ipc::labpb::lab::RankResponse;
+use soryn_ipc::labpb::lab::UsageAnalyticsRequest;
+use soryn_ipc::labpb::lab::UsageAnalyticsResponse;
 use tokio::net::TcpListener;
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
@@ -65,6 +71,31 @@ impl Lab for MockLab {
             payload: request.payload,
             sequence,
         }))
+    }
+
+    async fn usage_analytics(
+        &self,
+        request: Request<UsageAnalyticsRequest>,
+    ) -> Result<Response<UsageAnalyticsResponse>, Status> {
+        // The mock serves the same reference implementations the Rust
+        // contract tests exercise — it is a contract double for the Julia
+        // sidecar, not a different implementation.
+        Ok(Response::new(crate::pipelines::usage_analytics(
+            request.into_inner(),
+        )))
+    }
+
+    async fn detect_anomalies(
+        &self,
+        request: Request<AnomalyRequest>,
+    ) -> Result<Response<AnomalyResponse>, Status> {
+        Ok(Response::new(crate::pipelines::detect_anomalies(
+            request.into_inner(),
+        )))
+    }
+
+    async fn rank(&self, request: Request<RankRequest>) -> Result<Response<RankResponse>, Status> {
+        Ok(Response::new(crate::pipelines::rank(request.into_inner())))
     }
 }
 
