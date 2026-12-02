@@ -32,6 +32,7 @@ pub mod error;
 pub mod event;
 pub mod pump;
 pub mod source;
+pub mod watcher;
 
 pub use capability::{
     register_fs_event_capabilities, DeliveryLog, DeliveryRecord, FsEvents, ReactRule, WatchRule,

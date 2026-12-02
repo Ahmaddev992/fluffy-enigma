@@ -143,54 +143,12 @@ impl FileEventSource for BrokerSource {
     }
 }
 
-/// The user-mode fallback backend: a USN-journal watcher with
-/// `ReadDirectoryChangesW` latency hints, implemented in stage-3 D3.
-/// Until then it degrades typed, the same honesty as [`BrokerSource`].
-pub struct WatcherSource {
-    reason: String,
-}
-
-impl WatcherSource {
-    pub fn new() -> Self {
-        Self {
-            reason: "user-mode watcher not implemented until stage-3 D3".to_owned(),
-        }
-    }
-
-    fn unavailable<T>(&self) -> Result<T, FsError> {
-        Err(FsError::Unavailable {
-            reason: self.reason.clone(),
-        })
-    }
-}
-
-impl Default for WatcherSource {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl FileEventSource for WatcherSource {
-    fn watch_start(&self, _request: WatchRequest) -> SourceFuture<'_, WatchAck> {
-        let result = self.unavailable();
-        Box::pin(async move { result })
-    }
-
-    fn watch_stop(&self, _watch_id: u64) -> SourceFuture<'_, WatchAck> {
-        let result = self.unavailable();
-        Box::pin(async move { result })
-    }
-
-    fn events(&self, _query: EventsQuery) -> SourceFuture<'_, EventBatch> {
-        let result = self.unavailable();
-        Box::pin(async move { result })
-    }
-
-    fn take_event_stream(&self) -> SourceFuture<'_, EventStream> {
-        let result = self.unavailable();
-        Box::pin(async move { result })
-    }
-}
+/// The user-mode fallback backend (stage-3 D3): a USN-journal watcher
+/// with `ReadDirectoryChangesW` latency hints, behind this same trait —
+/// the capability consumer cannot tell which source produced an event.
+/// Implemented in [`crate::watcher::runtime`]; re-exported here so the
+/// backend set stays in one list.
+pub use crate::watcher::runtime::WatcherSource;
 
 /// The deterministic in-process reference backend (the `LocalLab` slot):
 /// watches live in a table here, events delivered through a
@@ -390,10 +348,11 @@ mod tests {
         assert_eq!(kind_of(&driver_wired), "unavailable");
         assert!(unavailable_reason(&driver_wired).contains("not wired"));
 
-        // watcher → typed until D3 lands the USN watcher.
+        // watcher → the real D3 backend. Off-Windows it degrades typed
+        // (the USN journal + RDCW need Windows); on Windows it serves.
         let watcher = source_from_parts(Some("watcher"), None);
         assert_eq!(kind_of(&watcher), "unavailable");
-        assert!(unavailable_reason(&watcher).contains("D3"));
+        assert!(unavailable_reason(&watcher).contains("Windows"));
 
         // An unknown value degrades to the stub, not a panic.
         let invalid = source_from_parts(Some("telepathy"), None);

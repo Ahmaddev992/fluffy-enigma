@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn every_variant_has_a_distinct_kind() {
-        let errors = vec![
+        let errors = [
             FsError::Unavailable {
                 reason: "no broker/driver configured".into(),
             },
