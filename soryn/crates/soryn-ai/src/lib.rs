@@ -23,16 +23,35 @@ pub mod chat;
 pub mod embeddings;
 pub mod error;
 pub mod hybrid;
+/// Pure pre/post-processing math — always compiled; its synthetic tests
+/// are the default-CI proof the pipelines are wired correctly.
+pub mod pipeline;
+/// Feature-gated backends ( Whisper `transcribe`, CLIP/OCR `vision`);
+/// compile to nothing without their features, exactly like `chat`.
+pub mod transcribe;
+pub mod vision;
 
-pub use backend::{BackendInfo, BackendStatus, ChatBackend, ChatDelta, EmbeddingBackend};
+pub use backend::{
+    BackendInfo, BackendStatus, ChatBackend, ChatDelta, EmbeddingBackend, ImageEmbeddingBackend,
+    OcrBackend, Transcript, TranscriptionBackend, UnavailableBackend,
+};
 pub use bm25::{Bm25Index, DEFAULT_B, DEFAULT_K1};
-pub use capability::{register_search_capability, SearchService, SEARCH_CAPABILITY};
+pub use capability::{
+    ocr_backend_from_env, register_search_capability, register_transcribe_capability,
+    register_vision_embed_capability, register_vision_ocr_capability,
+    transcription_backend_from_env, vision_embedding_backend_from_env, SearchService,
+    SEARCH_CAPABILITY, TRANSCRIBE_CAPABILITY, VISION_EMBED_CAPABILITY, VISION_OCR_CAPABILITY,
+};
 pub use embeddings::{StubEmbeddingBackend, VectorIndex};
 pub use error::{AiError, AiResult};
 pub use hybrid::{Fusion, HybridOutcome, HybridSearch, ScoredHit, Scorer};
 
 #[cfg(feature = "chat")]
 pub use chat::{CandleChatBackend, CandleChatConfig};
+#[cfg(feature = "transcribe")]
+pub use transcribe::WhisperBackend;
+#[cfg(feature = "vision")]
+pub use vision::{ClipBackend, PaddleOcrBackend};
 
 /// Crate version, reported by the shell status line.
 pub fn version() -> &'static str {
