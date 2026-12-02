@@ -1,0 +1,24 @@
+[package]
+name = "soryn-ipc"
+description = "SORYN interop layer: C ABI v1 definitions, tonic control plane, shm ring library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+memmap2 = "0.9"
+prost = "0.14"
+tonic-prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = [
+    "transport",
+    "codegen",
+    "server",
+    "channel",
+    "router",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net"] }
+tokio-stream = "0.1"

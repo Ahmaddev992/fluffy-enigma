@@ -1,0 +1,157 @@
+name: soryn
+
+on:
+  pull_request:
+    paths:
+      - "soryn/**"
+      - ".github/workflows/soryn.yml"
+  push:
+    paths:
+      - "soryn/**"
+      - ".github/workflows/soryn.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  soryn:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: soryn
+    steps:
+      - uses: actions/checkout@v4
+
+      # Toolchain must match soryn/rust-toolchain.toml: the pin is honored
+      # by cargo from the checkout, so rustfmt/clippy must be installed for
+      # the pinned release, not for stable.
+      - name: Install Rust toolchain (pinned)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+          components: rustfmt, clippy
+
+      - name: Cache cargo (scoped to soryn/)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: soryn
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Test
+        run: cargo test --workspace
+
+  soryn-windows:
+    name: windows ${{ matrix.family }} — NASM + ABI family
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: soryn
+        shell: msys2 {0}
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [msvc, mingw]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+          targets: ${{ matrix.family == 'msvc' && 'x86_64-pc-windows-msvc' || 'x86_64-pc-windows-gnu' }}
+
+      - name: Set up MSYS2 (UCRT64 — NASM + MinGW GCC)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            nasm
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+
+      # Kernel skeleton assembles in the target's object format, proving the
+      # NASM toolchain end-to-end on both ABI families.
+      - name: Assemble NASM kernels (win64 COFF, UCRT64 nasm)
+        run: |
+          set -euo pipefail
+          nasm -f win64 -I native/include/ \
+            native/kernels/hash/fnv1a64_avx2.asm -o fnv1a64_avx2.obj
+          nasm -f win64 -I native/include/ \
+            native/kernels/hash/abi_probe_win64.asm -o abi_probe.obj
+          file fnv1a64_avx2.obj abi_probe.obj
+
+      # The ABI probe is compiled per family; each object exports the same
+      # `soryn_abi_version_probe` symbol. Both family-tagged objects are
+      # built in every leg (same source, two provenance tags) so the
+      # mixed-link step below fails on the duplicate symbol it is meant to
+      # catch, never on a missing file. A binary must link exactly one
+      # family — a cross-family mix is the failure mode caught below.
+      - name: Compile ABI probe (both family tags)
+        run: |
+          set -euo pipefail
+          g++ -c -std=c++17 -I native/include/ \
+            native/kernels/hash/abi_probe.cpp -o abi_probe_msvc.obj
+          g++ -c -std=c++17 -I native/include/ \
+            native/kernels/hash/abi_probe.cpp -o abi_probe_mingw.obj
+
+      # Family link: one C++ probe object per binary, per family. Both
+      # matrix legs link with the same UCRT64 g++ so the families differ
+      # only in provenance (MSVC-toolchain vs. MinGW-toolchain object set).
+      - name: Link per ABI family (${{ matrix.family }})
+        run: |
+          set -euo pipefail
+          g++ -c -x c - <<'EOF' -o main_probe.obj
+          #include <stdio.h>
+          extern unsigned soryn_abi_version_probe(void);
+          int main(void) { printf("abi=%u\n", soryn_abi_version_probe()); return 0; }
+          EOF
+          g++ main_probe.obj abi_probe_${{ matrix.family }}.obj -o family_probe.exe
+          ./family_probe.exe
+
+      # Deliberately WRONG link: a cross-family mix (both families' probe
+      # objects in one binary, each exporting `soryn_abi_version_probe`)
+      # plus the NASM kernel object whose ABI contradicts the C++ one.
+      # The duplicate symbol makes the linker refuse the mix.
+      # continue-on-error records the failure; the next step asserts the
+      # mixed-object link demonstrably fired.
+      - name: Link mixed ABI families (expected to fail)
+        id: mixed_link
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          g++ main_probe.obj abi_probe_msvc.obj abi_probe_mingw.obj abi_probe.obj -o mixed_families.exe
+
+      - name: Assert the mixed-object link did fail
+        run: |
+          set -euo pipefail
+          echo "mixed link outcome: ${{ steps.mixed_link.outcome }}"
+          test "${{ steps.mixed_link.outcome }}" = "failure"
+
+      # Build the Rust side with the NASM feature (direct nasm invocation in
+      # build.rs) on each family's target: x86_64-pc-windows-msvc via the
+      # default MSVC host toolchain, x86_64-pc-windows-gnu via MinGW. The
+      # msys2 shell does not carry cargo's bin dir on PATH, so add it.
+      - name: cargo build soryn-native --features simd-nasm (${{ matrix.family }})
+        run: |
+          set -euo pipefail
+          export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin:$PATH"
+          cargo --version
+          if [ "${{ matrix.family }}" = "mingw" ]; then
+            cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-gnu
+          else
+            cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-msvc
+          fi

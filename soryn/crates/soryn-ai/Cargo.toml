@@ -1,0 +1,50 @@
+[package]
+name = "soryn-ai"
+description = "SORYN AI backends: local hybrid search (BM25 + embeddings) and Candle chat behind the ModelBackend trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+# The real `search.query` capability registers through soryn-core's
+# registry (owning-crate registration, stage-1 spec).
+soryn-core = { path = "../soryn-core" }
+serde_json.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+# Heavy local-inference runtimes are feature-gated: the default build has
+# zero model downloads and no native runtimes, keeping CI offline-safe.
+[features]
+default = []
+# ONNX Runtime embedding encoder (ort + ndk or system ONNX libs)
+embeddings = ["dep:ort"]
+# Candle chat generation (candle-core + candle-transformers)
+chat = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers"]
+
+[dependencies.ort]
+version = "2.0.0-rc.10"
+optional = true
+default-features = false
+# load-dynamic: the ONNX Runtime shared library is resolved at runtime —
+# no static linking, and a missing onnxruntime DLL degrades to
+# BackendStatus::Unavailable instead of failing the build or the process.
+features = ["std", "load-dynamic"]
+
+[dependencies.candle-core]
+version = "0.9"
+optional = true
+
+[dependencies.candle-transformers]
+version = "0.9"
+optional = true
+
+[dependencies.tokenizers]
+version = "0.21"
+optional = true
+default-features = false
+features = ["onig"]
