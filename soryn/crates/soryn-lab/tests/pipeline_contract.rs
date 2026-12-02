@@ -52,6 +52,7 @@ async fn usage_analytics_round_trips_over_the_wire() {
     let _ = std::fs::remove_file(match endpoint {
         SidecarEndpoint::UnixSocket(path) => path,
         SidecarEndpoint::Tcp(_) => unreachable!("mock serves on uds"),
+        SidecarEndpoint::NamedPipe(_) => unreachable!("mock serves on uds"),
     });
 }
 
@@ -131,6 +132,7 @@ async fn anomaly_detection_is_deterministic_under_one_injected_clock() {
     let _ = std::fs::remove_file(match endpoint {
         SidecarEndpoint::UnixSocket(path) => path,
         SidecarEndpoint::Tcp(_) => unreachable!("mock serves on uds"),
+        SidecarEndpoint::NamedPipe(_) => unreachable!("mock serves on uds"),
     });
 }
 
@@ -164,5 +166,6 @@ async fn ranking_round_trips_with_decay_ties_and_limit() {
     let _ = std::fs::remove_file(match endpoint {
         SidecarEndpoint::UnixSocket(path) => path,
         SidecarEndpoint::Tcp(_) => unreachable!("mock serves on uds"),
+        SidecarEndpoint::NamedPipe(_) => unreachable!("mock serves on uds"),
     });
 }

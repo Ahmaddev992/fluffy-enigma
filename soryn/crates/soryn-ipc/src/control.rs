@@ -37,10 +37,14 @@ pub struct PeerIdentity {
 /// Stage-1 control-plane state: peers that completed the handshake, and the
 /// channels granted to them — each grant backed by a live shared-memory
 /// ring created at open time and torn down at close.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ControlState {
     peers: Mutex<HashMap<String, PeerIdentity>>,
     channels: Mutex<HashMap<String, ChannelEntry>>,
+    /// Per-instance key for the keyed-hash channel-token derivation (D3
+    /// hardening). Born here, dies with the process; never serialized —
+    /// peers receive derived tokens in grants, never the key.
+    token_key: [u8; 32],
 }
 
 /// One open channel: the grant the peer saw, plus the ring behind it.
@@ -106,7 +110,11 @@ impl From<ControlError> for Status {
 
 impl ControlState {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            peers: Mutex::new(HashMap::new()),
+            channels: Mutex::new(HashMap::new()),
+            token_key: random_token_key(),
+        }
     }
 
     /// Record a peer after a successful version exchange.
@@ -191,7 +199,7 @@ impl ControlState {
             mapping_size: min_capacity.max(1),
             slot_size: effective_slot_size(min_capacity.max(1), DEFAULT_SLOT_SIZE) as u32,
             ring_layout_version: RING_LAYOUT_VERSION,
-            channel_token: ChannelGrant::token_for(name),
+            channel_token: self.next_token(name),
         };
         let ring = RingCore::create(
             &grant.mapping_name,
@@ -252,15 +260,57 @@ impl ControlState {
             .get(name)
             .map(|entry| entry.ring.clone())
     }
-}
 
-impl ChannelGrant {
-    fn token_for(name: &str) -> Vec<u8> {
+    /// Derive this instance's token for `name`: HMAC-SHA256 over the
+    /// stage-1 `name#counter` string under the per-instance key. Kept as
+    /// a method so the counter and the key always travel together.
+    fn next_token(&self, name: &str) -> Vec<u8> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(1);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        format!("{name}#{n}").into_bytes()
+        derive_channel_token(&self.token_key, name, n)
     }
+}
+
+impl Default for ControlState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Per-instance key material from OS entropy, without a rand dependency.
+///
+/// Each `RandomState::new()` draws a thread-seeded, per-instance counter-
+/// bumped value; four independent draws fill the 32 bytes. This is token-
+/// forgery resistance for a single-user desktop process (an untrusted
+/// reader that knows the channel name and counter must not be able to
+/// derive a valid token), not long-term cryptographic secret material.
+fn random_token_key() -> [u8; 32] {
+    use std::hash::{BuildHasher, Hasher};
+    let mut key = [0u8; 32];
+    for (chunk, index) in key.chunks_mut(8).zip(0u64..) {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(index);
+        chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    key
+}
+
+/// Keyed-hash channel-token derivation (stage-2 D3 upgrade).
+///
+/// Stage 1 derived tokens as the plain string `name#counter` — trivially
+/// predictable to any reader that knew the channel name. Tokens are now
+/// HMAC-SHA256 over that same string under a per-instance random key, so
+/// a process holding the name but not the key cannot forge a token. The
+/// derivation is deterministic for a given key (host and peers can
+/// re-derive from the same inputs); the key never leaves the issuing
+/// process.
+pub fn derive_channel_token(key: &[u8; 32], name: &str, counter: u64) -> Vec<u8> {
+    use hmac::Mac;
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts any key length");
+    mac.update(format!("{name}#{counter}").as_bytes());
+    mac.finalize().into_bytes().to_vec()
 }
 
 /// gRPC service: version exchange and channel lifecycle.
@@ -464,6 +514,69 @@ mod tests {
             state.open_channel("client-a", "dup.check", 1024),
             Err(ControlError::ChannelAlreadyOpen { .. })
         ));
+    }
+
+    #[test]
+    fn channel_tokens_are_keyed_hash_derived() {
+        let state = ControlState::new();
+        state.register_peer(peer("client-a")).unwrap();
+        let g1 = state
+            .open_channel("client-a", "tok.one", 64)
+            .expect("grant");
+        let g2 = state
+            .open_channel("client-a", "tok.two", 64)
+            .expect("grant");
+
+        // Distinct per channel, and 32 bytes — the HMAC-SHA256 width.
+        assert_ne!(g1.channel_token, g2.channel_token);
+        assert_eq!(g1.channel_token.len(), 32);
+
+        // Not the stage-1 predictable string form.
+        assert_ne!(g1.channel_token, b"tok.one#1".to_vec());
+    }
+
+    #[test]
+    fn old_style_name_counter_token_is_rejected() {
+        // The stage-1 derivation (`name#counter`) is no longer accepted:
+        // an untrusted reader that knows the channel name cannot close a
+        // channel it was never granted.
+        let state = ControlState::new();
+        state.register_peer(peer("client-a")).unwrap();
+        let grant = state
+            .open_channel("client-a", "tok.legacy", 64)
+            .expect("grant");
+
+        let legacy = b"tok.legacy#1".to_vec();
+        assert_ne!(legacy, grant.channel_token);
+        assert!(matches!(
+            state.close_channel("tok.legacy", &legacy),
+            Err(ControlError::TokenMismatch)
+        ));
+        assert!(state
+            .close_channel("tok.legacy", &grant.channel_token)
+            .is_ok());
+    }
+
+    #[test]
+    fn token_derivation_is_keyed_and_deterministic() {
+        let key_a = [7u8; 32];
+        let key_b = [9u8; 32];
+        let t1 = derive_channel_token(&key_a, "chan", 1);
+        assert_eq!(
+            t1,
+            derive_channel_token(&key_a, "chan", 1),
+            "same key, same inputs, same token"
+        );
+        assert_ne!(
+            t1,
+            derive_channel_token(&key_b, "chan", 1),
+            "different keys must not collide"
+        );
+        assert_ne!(
+            t1,
+            derive_channel_token(&key_a, "chan", 2),
+            "different counters must not collide"
+        );
     }
 
     #[test]

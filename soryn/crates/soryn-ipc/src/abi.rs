@@ -42,6 +42,16 @@ pub enum IpcError {
     MappingFault(&'static str),
     #[error("record payload of {len} bytes exceeds the ring MTU of {max}")]
     RingPayloadTooLarge { len: usize, max: usize },
+    // Stage-2 plugin-helper errors — additive: existing codes and variants
+    // never change (abi.rs versioning rule). These surface when a call
+    // targets the plugin-helper path: a quota breach, a manifest the host
+    // refused, or a helper process that is not running.
+    #[error("plugin quota exceeded: {0}")]
+    QuotaExceeded(String),
+    #[error("plugin manifest rejected: {0}")]
+    ManifestRejected(String),
+    #[error("plugin helper unavailable: {0}")]
+    PluginUnavailable(String),
 }
 
 impl IpcError {
@@ -58,6 +68,9 @@ impl IpcError {
             IpcError::StaleGeneration { .. } => -8,
             IpcError::MappingFault(_) => -9,
             IpcError::RingPayloadTooLarge { .. } => -10,
+            IpcError::QuotaExceeded(_) => -11,
+            IpcError::ManifestRejected(_) => -12,
+            IpcError::PluginUnavailable(_) => -13,
         }
     }
 }
@@ -454,6 +467,58 @@ mod tests {
         assert_eq!(codes[2], -3);
         assert_eq!(codes[3], -4);
         assert_eq!(codes[4], -5);
+    }
+
+    /// Stage-2 additive codes (-11..-13): distinct from every stage-0/1
+    /// code, and round-tripping through the boundary — a handler reporting
+    /// a stage-2 error surfaces as `CallFailed` carrying its code (the
+    /// boundary converts, it never drops; tests/abi_version.rs consistency
+    /// style).
+    #[test]
+    fn stage2_error_codes_are_additive_and_round_trip() {
+        let errors = [
+            IpcError::VersionMismatch {
+                expected: 1,
+                actual: 2,
+            },
+            IpcError::InvalidArgument("x"),
+            IpcError::Panic,
+            IpcError::ChannelNotOpen("c".into()),
+            IpcError::CallFailed("x".into()),
+            IpcError::RingFull,
+            IpcError::RingTimeout,
+            IpcError::StaleGeneration {
+                attached: 1,
+                current: 2,
+            },
+            IpcError::MappingFault("x"),
+            IpcError::RingPayloadTooLarge { len: 1, max: 2 },
+            IpcError::QuotaExceeded("host_calls".into()),
+            IpcError::ManifestRejected("bad toml".into()),
+            IpcError::PluginUnavailable("helper not running".into()),
+        ];
+        let codes: Vec<i32> = errors.iter().map(|e| e.code()).collect();
+        assert_eq!(
+            codes.len(),
+            codes.iter().collect::<std::collections::HashSet<_>>().len(),
+            "codes are distinct"
+        );
+        assert_eq!(codes[10], -11);
+        assert_eq!(codes[11], -12);
+        assert_eq!(codes[12], -13);
+
+        fn quota_breach(_: &[u8]) -> Result<Vec<u8>, IpcError> {
+            Err(IpcError::QuotaExceeded("host_calls".into()))
+        }
+        register_call_handler("test.stage2.quota", quota_breach).expect("register");
+        let channel = Channel::open("test.stage2.quota").expect("open");
+        let err = channel
+            .call(b"x")
+            .expect_err("quota surfaces at the boundary");
+        match err {
+            IpcError::CallFailed(message) => assert!(message.contains("-11"), "{message}"),
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     /// Unwinding containment: a panic inside an FFI body becomes the

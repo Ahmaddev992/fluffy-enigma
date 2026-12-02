@@ -12,11 +12,18 @@
 //! The generated protobuf/tonic code is committed under [`controlpb`] so
 //! builds never require `protoc`; regenerate it only when the `.proto`
 //! changes (see `proto/soryn.control.v1.proto` for the versioning rules).
+//! [`pluginpb`] follows the same committed-codegen rule for
+//! `proto/soryn.plugin.v1.proto`.
 
 pub mod abi;
 pub mod control;
 pub mod controlpb;
 pub mod labpb;
+/// `soryn.plugin.v1` — the plugin-helper contract (stage-2 D3): the
+/// untrusted helper process runs plugin code and proxies every capability
+/// call back to the host, which stays the only gate.
+pub mod pluginpb;
+
 pub mod shm;
 
 pub use abi::{abi_compatible, register_call_handler, CallHandler, Channel, IpcError, ABI_VERSION};

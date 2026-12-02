@@ -9,6 +9,10 @@ authors.workspace = true
 [dependencies]
 thiserror.workspace = true
 memmap2 = "0.9"
+# Keyed-hash channel-token derivation (stage-2 D3 hardening): tokens are
+# HMAC-SHA256 under a per-instance key, not predictable name#counter strings.
+hmac = "0.12"
+sha2 = "0.10"
 prost = "0.14"
 tonic-prost = "0.14"
 tonic = { version = "0.14", default-features = false, features = [

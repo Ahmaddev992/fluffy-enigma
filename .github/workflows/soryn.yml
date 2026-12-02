@@ -155,3 +155,16 @@ jobs:
           else
             cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-msvc
           fi
+
+      # Stage-2 D3: compile-test the helper-process sandbox path (restricted
+      # token, job object, protected DACL) and the named-pipe transports.
+      # Runtime hardening cannot run on ubuntu CI (see the sandbox module
+      # doc); on the msvc leg the host target IS x86_64-pc-windows-msvc, so
+      # a plain check compiles the windows path natively. The ubuntu job
+      # stays Julia-free and model-free; this adds no downloads.
+      - name: cargo check helper sandbox + transport crates (msvc)
+        if: matrix.family == 'msvc'
+        run: |
+          set -euo pipefail
+          export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin:$PATH"
+          cargo check -p soryn-ipc -p soryn-lab -p soryn-plugins

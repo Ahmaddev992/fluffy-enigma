@@ -30,17 +30,16 @@ use soryn_ipc::labpb::lab::RankResponse;
 use soryn_ipc::labpb::lab::UsageAnalyticsRequest;
 use soryn_ipc::labpb::lab::UsageAnalyticsResponse;
 use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio::net::UnixStream;
 use tokio_stream::wrappers::TcpListenerStream;
+#[cfg(unix)]
 use tokio_stream::wrappers::UnixListenerStream as UnixIncoming;
 use tonic::transport::Channel;
-use tonic::transport::Endpoint;
 use tonic::transport::Server;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
-use tower::service_fn;
 
 use crate::client::LAB_SERVICE_NAME;
 use crate::endpoint::SidecarEndpoint;
@@ -191,18 +190,7 @@ pub async fn serve_mock_at(endpoint: SidecarEndpoint, init_delay: Duration) -> S
 
     let returned = match &endpoint {
         SidecarEndpoint::UnixSocket(path) => {
-            let _ = std::fs::remove_file(path); // stale socket from a killed prior run
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let listener = UnixListener::bind(path).expect("mock server binds its uds socket");
-            let incoming = UnixIncoming::new(listener);
-            tokio::spawn(
-                Server::builder()
-                    .add_service(LabServer::new(lab))
-                    .add_service(HealthServer::new(health))
-                    .serve_with_incoming(incoming),
-            );
+            serve_uds_mock(path, lab, health);
             endpoint
         }
         SidecarEndpoint::Tcp(addr) => {
@@ -218,11 +206,147 @@ pub async fn serve_mock_at(endpoint: SidecarEndpoint, init_delay: Duration) -> S
             );
             SidecarEndpoint::Tcp(bound)
         }
+        SidecarEndpoint::NamedPipe(name) => {
+            serve_named_pipe_mock(name.clone(), lab, health);
+            endpoint
+        }
     };
     // Give the listener a beat to accept; the health poll loop tolerates a
     // not-yet-accepting socket anyway, but tests get less flaky.
     tokio::time::sleep(Duration::from_millis(20)).await;
     returned
+}
+
+/// Serve the mock lab over a unix domain socket.
+#[cfg(unix)]
+fn serve_uds_mock(path: &std::path::Path, lab: MockLab, health: MockHealth) {
+    let _ = std::fs::remove_file(path); // stale socket from a killed prior run
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let listener = UnixListener::bind(path).expect("mock server binds its uds socket");
+    let incoming = UnixIncoming::new(listener);
+    tokio::spawn(
+        Server::builder()
+            .add_service(LabServer::new(lab))
+            .add_service(HealthServer::new(health))
+            .serve_with_incoming(incoming),
+    );
+}
+
+/// Off-unix twin: a uds endpoint cannot be served on this platform;
+/// reaching this is a programming error in test code (the pipe mock's
+/// documented stance).
+#[cfg(not(unix))]
+fn serve_uds_mock(path: &std::path::Path, _lab: MockLab, _health: MockHealth) {
+    unreachable!("uds mock endpoint served on a platform without unix sockets: {path:?}");
+}
+
+/// A `Connected` adapter for an accepted named pipe. tonic's server
+/// transport accepts stream items that are `AsyncRead + AsyncWrite +
+/// Connected`; `NamedPipeServer` is the first two but not the third,
+/// so the mock wraps it and forwards the I/O to the pipe.
+#[cfg(windows)]
+mod pipe_incoming {
+    use std::pin::Pin;
+    use std::task::Context;
+    use std::task::Poll;
+
+    pub struct PipeIncoming {
+        pub server: tokio::net::windows::named_pipe::NamedPipeServer,
+    }
+
+    impl tokio::io::AsyncRead for PipeIncoming {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.server).poll_read(cx, buf)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for PipeIncoming {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.server).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.server).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.server).poll_shutdown(cx)
+        }
+    }
+
+    impl tonic::transport::server::Connected for PipeIncoming {
+        type ConnectInfo = ();
+
+        fn connect_info(&self) -> Self::ConnectInfo {}
+    }
+}
+#[cfg(windows)]
+use pipe_incoming::PipeIncoming;
+
+/// Serve the mock lab over a Windows named pipe (compile-tested on the
+/// windows matrix). Off-Windows this is a programming error in test code
+/// — a pipe endpoint cannot be served on a platform without pipes.
+#[cfg(windows)]
+fn serve_named_pipe_mock(name: String, lab: MockLab, health: MockHealth) {
+    tokio::spawn(async move {
+        let (connected_tx, connected_rx) =
+            tokio::sync::mpsc::channel::<std::io::Result<PipeIncoming>>(64);
+        tokio::spawn(async move {
+            // First instance is created eagerly; each accepted connection
+            // is followed by the next listener instance (the named-pipe
+            // server idiom).
+            let mut listener = tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&name)
+                .expect("mock creates its named pipe");
+            loop {
+                if listener.connect().await.is_err() {
+                    break;
+                }
+                let next = tokio::net::windows::named_pipe::ServerOptions::new()
+                    .create(&name)
+                    .expect("mock creates its next named pipe instance");
+                let connected = std::mem::replace(&mut listener, next);
+                // serve_with_incoming accepts a stream of Connected
+                // items: the adapter supplies Connected, the Ok lets an
+                // accept fail without ending the server.
+                if connected_tx
+                    .send(Ok(PipeIncoming { server: connected }))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Server::builder()
+            .add_service(LabServer::new(lab))
+            .add_service(HealthServer::new(health))
+            .serve_with_incoming(tokio_stream::wrappers::ReceiverStream::new(connected_rx))
+            .await
+            .expect("mock named-pipe server runs");
+    });
+}
+
+#[cfg(not(windows))]
+fn serve_named_pipe_mock(name: String, _lab: MockLab, _health: MockHealth) {
+    panic!(
+        "mock lab server cannot serve on a named pipe off-Windows: \
+         pipe:{name} is a Windows transport"
+    );
 }
 
 /// Open a client channel to a mock endpoint (no health gate).
@@ -241,36 +365,9 @@ pub async fn connect_mock(endpoint: &SidecarEndpoint) -> (Channel, ()) {
 pub(crate) fn open_channel(
     endpoint: SidecarEndpoint,
 ) -> crate::LabFuture<'static, Result<Channel, LabError>> {
-    match endpoint {
-        SidecarEndpoint::UnixSocket(path) => Box::pin(async move { lazy_uds_channel(path) }),
-        SidecarEndpoint::Tcp(addr) => Box::pin(async move {
-            let uri = format!("http://{addr}");
-            Endpoint::from_shared(uri)
-                .map_err(|e| LabError::connect(addr, e))?
-                .connect()
-                .await
-                .map_err(|e| LabError::connect(addr, e))
-        }),
-    }
-}
-
-/// Build the lazy UDS channel in a plain sync fn: the connector's
-/// `From<Box<dyn Error>>` obligation then checks concretely here. Inside an
-/// opaque future it fails to generalize (rustc#106727-class — the eager
-/// `connect_with_connector` form failed even at a `dyn` coercion).
-fn lazy_uds_channel(path: PathBuf) -> Result<Channel, LabError> {
-    let build = Endpoint::from_shared("http://soryn.lab".to_string())
-        .map_err(|e| LabError::connect("unix socket", e))?;
-    Ok(
-        build.connect_with_connector_lazy(service_fn(move |_: tonic::codegen::http::Uri| {
-            let path = path.clone();
-            async move {
-                UnixStream::connect(&path)
-                    .await
-                    .map(hyper_util::rt::TokioIo::new)
-            }
-        })),
-    )
+    // The transport connectors live in `crate::client` so the plugin
+    // helper's supervisor client shares the exact same wiring (D3).
+    crate::client::connect_channel(endpoint)
 }
 
 /// A fresh, collision-free socket path under the temp dir.

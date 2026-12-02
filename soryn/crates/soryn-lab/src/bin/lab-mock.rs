@@ -17,7 +17,6 @@ use soryn_ipc::labpb::lab::lab_server::LabServer;
 use soryn_lab::mock::MockHealth;
 use soryn_lab::mock::MockLab;
 use tokio_stream::wrappers::TcpListenerStream;
-use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 #[tokio::main]
 async fn main() {
@@ -55,14 +54,7 @@ async fn main() {
 
     let server = async {
         if let Some(path) = socket {
-            let _ = std::fs::remove_file(&path); // stale socket from a killed prior run
-            let listener = tokio::net::UnixListener::bind(&path)
-                .unwrap_or_else(|e| panic!("bind {}: {e}", path));
-            Server::builder()
-                .add_service(LabServer::new(MockLab::new()))
-                .add_service(HealthServer::new(health))
-                .serve_with_incoming(UnixListenerStream::new(listener))
-                .await
+            serve_socket(&path, health).await
         } else if let Some(addr) = tcp {
             let listener = tokio::net::TcpListener::bind(&addr)
                 .await
@@ -95,4 +87,25 @@ async fn main() {
         }
         _ = shutdown => {}
     }
+}
+
+/// Serve the mock over a unix domain socket (unix platforms).
+#[cfg(unix)]
+async fn serve_socket(path: &str, health: MockHealth) -> Result<(), tonic::transport::Error> {
+    use tokio_stream::wrappers::UnixListenerStream;
+    let _ = std::fs::remove_file(path); // stale socket from a killed prior run
+    let listener =
+        tokio::net::UnixListener::bind(path).unwrap_or_else(|e| panic!("bind {path}: {e}"));
+    Server::builder()
+        .add_service(LabServer::new(MockLab::new()))
+        .add_service(HealthServer::new(health))
+        .serve_with_incoming(UnixListenerStream::new(listener))
+        .await
+}
+
+/// Off-unix twin: the UDS endpoint cannot be served here — a structured
+/// failure, never a silent skip (degradation is the design).
+#[cfg(not(unix))]
+async fn serve_socket(_path: &str, _health: MockHealth) -> Result<(), tonic::transport::Error> {
+    panic!("lab-mock --socket requires a unix platform; use --tcp here")
 }
