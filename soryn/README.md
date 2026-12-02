@@ -7,10 +7,11 @@ content, and no feature that requires a network connection after
 installation.
 
 This directory is a self-contained Cargo workspace for the SORYN spine
-(stage 0) plus its stage-1 performance layer: native SIMD kernels and
-shared-memory rings. It lives inside the `fluffy-enigma` repository
-temporarily; the existing root project (`majlisna-bot`) is independent
-of it.
+(stage 0), its stage-1 performance layer (native SIMD kernels and
+shared-memory rings), and its stage-2 intelligence layer (Rhai plugin
+host, soryn-lab numerical pipelines, Whisper/vision backends). It lives
+inside the `fluffy-enigma` repository temporarily; the existing root
+project (`majlisna-bot`) is independent of it.
 
 ## Crates and trees
 
@@ -20,6 +21,8 @@ of it.
 | `soryn-ipc`        | The interop layer: C ABI v1 definitions, tonic control plane, shared-memory ring library            |
 | `soryn-ai`         | Local inference: ort/ONNX encoders (embeddings, Whisper, vision) and Candle chat generation         |
 | `soryn-automation` | Trusted user automation: LuaJIT watch rules, hotkeys, schedules, hot-reload                         |
+| `soryn-plugins`    | Third-party plugin host (stage 2): Rhai runtime, TOML manifests, `app.v1` facade, per-plugin quotas |
+| `soryn-lab`        | Numerical pipelines (stage 2): usage analytics, anomaly detection, ranking over gRPC or in-process  |
 | `soryn-ui`         | iced shell + cinematic wgpu scene renderer; plan/execute/result visualization                        |
 | `soryn-native`     | Native kernels (stage 1): scalar oracles, NASM/AVX2 dispatch, benchmark gates, kernel capabilities  |
 
@@ -64,6 +67,53 @@ Payload transport per kernel follows the copy-path measurements: the
 ~6 µs copy is noise for `scan_tokens` (plain FFI), but a third of
 end-to-end latency for `dot_f32`, which consumes its ring frame in
 place (zero-copy) via the `{"ring": name}` input.
+
+## Stage 2 — the intelligence layer
+
+Three new surfaces join the spine, all behind the same rules as before:
+the capability registry is the only gate, degradation is the design,
+and nothing downloads a model or touches a network.
+
+- **Rhai plugin host (`soryn-plugins`)** — third-party plugins ship a
+  TOML manifest declaring the capabilities they need; grants map to the
+  permission store's approval flow, and every sensitive operation is
+  re-checked against the manifest through the `app.v1.*` facade (never
+  internal Rust types). Per-plugin quotas (operations, wall clock, host
+  calls, timers, subscriptions, queue depth) suspend a runaway plugin
+  with a structured, `kind()`-tagged error — never a panic. Untrusted
+  plugins run in a supervised helper process (`soryn-ipc` sidecar
+  lifecycle + Windows restricted-token/job-object isolation).
+- **soryn-lab** — usage analytics, anomaly detection, and ranking as
+  registry capabilities (`lab.*` scopes) with the same grant/deny
+  semantics as built-ins. The Rust reference pipelines run in-process
+  (`LocalLab`, deterministic, injected clock); the Julia sidecar speaks
+  `soryn.lab.v1` over gRPC (pinned via juliaup, see `lab/julia/`),
+  with bulk tensors on the shm rings (FlatBuffers schema id 3).
+- **Whisper + vision (`soryn-ai`)** — transcription and CLIP/OCR
+  backends behind the new `transcribe` and `vision` features, riding
+  `ort` with `load-dynamic` exactly like `embeddings`. The default
+  build (`default = []`) has zero new dependencies.
+
+### Model supply (no automatic downloads)
+
+Model files are always user-supplied; SORYN never downloads one. A
+backend whose model file is missing reports `BackendStatus::Unavailable`
+with the reason and callers degrade — search and the rest of the shell
+keep working. To enable a model-dependent backend, build with its
+feature and place the ONNX export where the backend probes for it
+(see `crates/soryn-ai/README.md`); real-model round-trip tests are
+feature- and env-gated and skip with a clear message when the files
+are absent, so default CI stays offline-safe.
+
+### Automatic use
+
+Plugins and lab pipelines register in the same capability registry as
+built-ins, so a plan can compose them with zero engine changes: the
+`crates/soryn-ui/tests/automatic_use.rs` end-to-end drives an automation
+script that calls a plugin capability and a lab capability through the
+registry-backed bridge, with every grant, denial, and step outcome
+visible in the execution trace — and a denied step interrupts the run
+fail-closed.
 
 ## Build & test
 

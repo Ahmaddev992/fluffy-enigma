@@ -30,10 +30,13 @@ use crate::endpoint::SidecarEndpoint;
 use crate::error::LabError;
 use crate::sidecar::SidecarHost;
 use soryn_ipc::labpb::lab::AnomalyRequest;
+use soryn_ipc::labpb::lab::AnomalyResponse;
 use soryn_ipc::labpb::lab::AnomalySample;
 use soryn_ipc::labpb::lab::RankItem;
 use soryn_ipc::labpb::lab::RankRequest;
+use soryn_ipc::labpb::lab::RankResponse;
 use soryn_ipc::labpb::lab::UsageAnalyticsRequest;
+use soryn_ipc::labpb::lab::UsageAnalyticsResponse;
 use soryn_ipc::labpb::lab::UsageEvent;
 
 /// Registry names — natural tokens the fallback planner can plan
@@ -141,6 +144,32 @@ impl LabBackend for UnavailableLab {
     ) -> BackendFuture<'_, soryn_ipc::labpb::lab::RankResponse> {
         let reason = self.reason.clone();
         Box::pin(async move { Err(LabError::Unavailable { reason }) })
+    }
+}
+
+/// The deterministic reference backend: the pure-Rust pipelines from
+/// [`crate::pipelines`] run in-process, no sidecar. It backs the default-CI
+/// automatic-use e2e (the ubuntu job stays Julia-free) and any assembly
+/// that wants lab semantics without a sidecar; production assembly prefers
+/// [`SidecarLab`] via [`lab_backend_from_env`]. The D1 mock server serves
+/// these same reference implementations over real gRPC, so this backend
+/// and the Julia service answer the same contract.
+pub struct LocalLab;
+
+impl LabBackend for LocalLab {
+    fn usage_analytics(
+        &self,
+        request: UsageAnalyticsRequest,
+    ) -> BackendFuture<'_, UsageAnalyticsResponse> {
+        Box::pin(async move { Ok(crate::pipelines::usage_analytics(request)) })
+    }
+
+    fn detect_anomalies(&self, request: AnomalyRequest) -> BackendFuture<'_, AnomalyResponse> {
+        Box::pin(async move { Ok(crate::pipelines::detect_anomalies(request)) })
+    }
+
+    fn rank(&self, request: RankRequest) -> BackendFuture<'_, RankResponse> {
+        Box::pin(async move { Ok(crate::pipelines::rank(request)) })
     }
 }
 
