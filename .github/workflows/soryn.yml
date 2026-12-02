@@ -27,9 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # Toolchain must match soryn/rust-toolchain.toml: the pin is honored
+      # by cargo from the checkout, so rustfmt/clippy must be installed for
+      # the pinned release, not for stable.
+      - name: Install Rust toolchain (pinned)
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.90.0
           components: rustfmt, clippy
 
       - name: Cache cargo (scoped to soryn/)
@@ -105,27 +109,13 @@ jobs:
       - name: Link per ABI family (${{ matrix.family }})
         run: |
           set -euo pipefail
-          g++ -c -std=c++17 -x c - <<'EOF' -o main_probe.obj
+          g++ -x c - <<'EOF' -o main_probe.obj
           #include <stdio.h>
-          unsigned soryn_abi_version_probe(void);
+          extern unsigned soryn_abi_version_probe(void);
           int main(void) { printf("abi=%u\n", soryn_abi_version_probe()); return 0; }
           EOF
           g++ main_probe.obj abi_probe_${{ matrix.family }}.obj -o family_probe.exe
           ./family_probe.exe
-
-      # Build the Rust side with the NASM feature (direct nasm invocation in
-      # build.rs) on each family's target: x86_64-pc-windows-msvc via the
-      # default MSVC toolchain host, x86_64-pc-windows-gnu via MinGW.
-      - name: cargo build soryn-native --features simd-nasm (${{ matrix.family }})
-        run: |
-          set -euo pipefail
-          if [ "${{ matrix.family }}" = "mingw" ]; then
-            export RUSTFLAGS="-C linker=/ucrt64/bin/gcc.exe"
-            cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-gnu
-          else
-            export RUSTFLAGS="-C linker=rust-lld"
-            cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-msvc
-          fi
 
       # Deliberately WRONG link: a cross-family mix (both families' probe
       # objects in one binary, each exporting `soryn_abi_version_probe`)
@@ -145,3 +135,18 @@ jobs:
           set -euo pipefail
           echo "mixed link outcome: ${{ steps.mixed_link.outcome }}"
           test "${{ steps.mixed_link.outcome }}" = "failure"
+
+      # Build the Rust side with the NASM feature (direct nasm invocation in
+      # build.rs) on each family's target: x86_64-pc-windows-msvc via the
+      # default MSVC host toolchain, x86_64-pc-windows-gnu via MinGW. The
+      # msys2 shell does not carry cargo's bin dir on PATH, so add it.
+      - name: cargo build soryn-native --features simd-nasm (${{ matrix.family }})
+        run: |
+          set -euo pipefail
+          export PATH="$(cygpath -u "${CARGO_HOME:-$USERPROFILE}/.cargo")/bin:$PATH"
+          cargo --version
+          if [ "${{ matrix.family }}" = "mingw" ]; then
+            cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-gnu
+          else
+            cargo build -p soryn-native --features simd-nasm --target x86_64-pc-windows-msvc
+          fi
