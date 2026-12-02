@@ -11,8 +11,12 @@ use crate::controlpb::{
     CloseChannelRequest, CloseChannelResponse, GetCapabilitiesRequest, GetCapabilitiesResponse,
     HandshakeRequest, HandshakeResponse, OpenChannelRequest, OpenChannelResponse,
 };
+use crate::shm::{
+    effective_slot_size, next_generation, RingCore, RingOptions, RingPolicy, DEFAULT_SLOT_SIZE,
+    RING_LAYOUT_VERSION,
+};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tonic::{Request, Response, Status};
 
 /// Protocol version of the `soryn.control.v1` package.
@@ -30,16 +34,28 @@ pub struct PeerIdentity {
     pub client_name: String,
 }
 
-/// Stage-0 control-plane state: peers that completed the handshake, and the
-/// channel grants issued to them.
+/// Stage-1 control-plane state: peers that completed the handshake, and the
+/// channels granted to them — each grant backed by a live shared-memory
+/// ring created at open time and torn down at close.
 #[derive(Debug, Default)]
 pub struct ControlState {
     peers: Mutex<HashMap<String, PeerIdentity>>,
-    channels: Mutex<HashMap<String, ChannelGrant>>,
+    channels: Mutex<HashMap<String, ChannelEntry>>,
 }
 
-/// A granted channel. Shared memory itself is stage 1; the grant records the
-/// geometry the ring will use so the contract is exercised from day one.
+/// One open channel: the grant the peer saw, plus the ring behind it.
+#[derive(Debug)]
+struct ChannelEntry {
+    grant: ChannelGrant,
+    ring: Arc<RingCore>,
+}
+
+/// A granted channel: the mapping geometry the ring was created with and
+/// the token that may close it.
+///
+/// `mapping_size` is the logical record capacity in bytes the request asked
+/// for (`min_capacity`, floored at 1); the physical region adds the 128-byte
+/// ring header. `slot_size` is the stream MTU — the maximum record payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelGrant {
     pub mapping_name: String,
@@ -62,6 +78,8 @@ pub enum ControlError {
     ChannelNotOpen { name: String },
     #[error("channel token does not match the grant")]
     TokenMismatch,
+    #[error("shared-memory failure: {0}")]
+    Shm(IpcError),
 }
 
 impl ControlError {
@@ -73,6 +91,9 @@ impl ControlError {
             ControlError::ChannelAlreadyOpen { .. } => Status::already_exists(self.to_string()),
             ControlError::ChannelNotOpen { .. } => Status::not_found(self.to_string()),
             ControlError::TokenMismatch => Status::permission_denied(self.to_string()),
+            // A mapping failure is a server-side fault; the grant cannot be
+            // honored, and the peer retried nothing — surface it loudly.
+            ControlError::Shm(_) => Status::internal(self.to_string()),
         }
     }
 }
@@ -120,14 +141,33 @@ impl ControlState {
             .contains_key(client_name)
     }
 
-    /// Issue a channel grant. The token is derived from the channel name and
-    /// a per-process counter — stage 0 has no crypto requirement; the token
-    /// is an opaque handle, not a secret.
+    /// Issue a channel grant backed by a real shared-memory ring.
+    ///
+    /// The ring is created (and armed) before the grant is returned: a
+    /// peer holding this grant can attach to `mapping_name` immediately.
+    /// The token is derived from the channel name and a per-process
+    /// counter — stage 1 keeps tokens as opaque handles, not secrets
+    /// (single-user desktop process; the derivation upgrade is flagged
+    /// for stage 2). Uses the stream-neutral [`RingPolicy::RejectNewest`];
+    /// see [`ControlState::open_channel_with_policy`] for per-stream
+    /// backpressure.
     pub fn open_channel(
         &self,
         client_name: &str,
         name: &str,
         min_capacity: u64,
+    ) -> Result<ChannelGrant, ControlError> {
+        self.open_channel_with_policy(client_name, name, min_capacity, RingPolicy::RejectNewest)
+    }
+
+    /// Issue a channel grant with an explicit per-stream backpressure
+    /// policy, stamped into the ring header and enforced on every push.
+    pub fn open_channel_with_policy(
+        &self,
+        client_name: &str,
+        name: &str,
+        min_capacity: u64,
+        policy: RingPolicy,
     ) -> Result<ChannelGrant, ControlError> {
         if !self.peer_registered(client_name) {
             return Err(ControlError::HandshakeRequired);
@@ -143,22 +183,46 @@ impl ControlState {
                 name: name.to_owned(),
             });
         }
+        // Real mapping creation: the grant's geometry is the ring's,
+        // including the slot size the ring can actually honor for this
+        // capacity (small test-sized rings clamp the default MTU).
         let grant = ChannelGrant {
             mapping_name: format!("soryn::{name}"),
             mapping_size: min_capacity.max(1),
-            slot_size: 4096,
-            ring_layout_version: 1,
+            slot_size: effective_slot_size(min_capacity.max(1), DEFAULT_SLOT_SIZE) as u32,
+            ring_layout_version: RING_LAYOUT_VERSION,
             channel_token: ChannelGrant::token_for(name),
         };
-        channels.insert(name.to_owned(), grant.clone());
+        let ring = RingCore::create(
+            &grant.mapping_name,
+            &RingOptions {
+                capacity: grant.mapping_size,
+                slot_size: u64::from(grant.slot_size),
+                policy,
+                generation: next_generation(),
+            },
+        )
+        .map_err(ControlError::Shm)?;
+        channels.insert(
+            name.to_owned(),
+            ChannelEntry {
+                grant: grant.clone(),
+                ring,
+            },
+        );
         Ok(grant)
     }
 
-    /// Release a channel grant; the token must match.
+    /// Release a channel grant; the token must match. Teardown drops the
+    /// ring: the mapping is unmapped and the backing file removed, so the
+    /// name is reusable by the next grant.
     pub fn close_channel(&self, name: &str, channel_token: &[u8]) -> Result<(), ControlError> {
         let mut channels = self.channels.lock().expect("channel table poisoned");
         match channels.get(name) {
-            Some(grant) if grant.channel_token == channel_token => {
+            Some(entry) if entry.grant.channel_token == channel_token => {
+                // Dropping the entry drops the ring's mapping (unmap +
+                // unlink). Detached peers keep their own map of the region;
+                // their stale views are rejected by generation on re-arm.
                 channels.remove(name);
                 Ok(())
             }
@@ -175,7 +239,18 @@ impl ControlState {
             .lock()
             .expect("channel table poisoned")
             .get(name)
-            .cloned()
+            .map(|entry| entry.grant.clone())
+    }
+
+    /// The live ring behind an open channel, if any. Peers attach through
+    /// the mapping name cross-process; this is the in-process handle for
+    /// the host and for tests.
+    pub fn ring(&self, name: &str) -> Option<Arc<RingCore>> {
+        self.channels
+            .lock()
+            .expect("channel table poisoned")
+            .get(name)
+            .map(|entry| entry.ring.clone())
     }
 }
 
@@ -304,6 +379,12 @@ impl IpcError {
                 ControlError::VersionMismatch { expected, actual }
             }
             IpcError::ChannelNotOpen(name) => ControlError::ChannelNotOpen { name },
+            // Ring failures are server-side shm faults, not missing channels.
+            IpcError::RingFull
+            | IpcError::RingTimeout
+            | IpcError::StaleGeneration { .. }
+            | IpcError::MappingFault(_)
+            | IpcError::RingPayloadTooLarge { .. } => ControlError::Shm(self.clone()),
             other => ControlError::ChannelNotOpen {
                 name: other.to_string(),
             },
@@ -377,10 +458,10 @@ mod tests {
         let state = ControlState::new();
         state.register_peer(peer("client-a")).unwrap();
         state
-            .open_channel("client-a", "index.embeddings", 1024)
+            .open_channel("client-a", "dup.check", 1024)
             .expect("first grant");
         assert!(matches!(
-            state.open_channel("client-a", "index.embeddings", 1024),
+            state.open_channel("client-a", "dup.check", 1024),
             Err(ControlError::ChannelAlreadyOpen { .. })
         ));
     }
@@ -406,6 +487,93 @@ mod tests {
         assert_eq!(
             ControlError::TokenMismatch.to_status().code(),
             tonic::Code::PermissionDenied
+        );
+        assert_eq!(
+            ControlError::Shm(IpcError::RingFull).to_status().code(),
+            tonic::Code::Internal
+        );
+    }
+
+    /// Opening a channel creates a real, attachable ring with the
+    /// grant's geometry — not fabricated fields.
+    #[test]
+    fn open_channel_creates_an_attachable_ring() {
+        let state = ControlState::new();
+        state.register_peer(peer("client-a")).unwrap();
+        let grant = state
+            .open_channel("client-a", "ring.attach", 1024)
+            .expect("grant");
+
+        // In-process handle: the ring is live and matches the grant.
+        let ring = state.ring("ring.attach").expect("ring live");
+        assert_eq!(ring.capacity(), grant.mapping_size);
+        assert_eq!(u64::from(grant.slot_size), ring.slot_size());
+        assert_eq!(grant.ring_layout_version, RING_LAYOUT_VERSION);
+
+        // Cross-process path: a fresh open by name validates the header.
+        let attached = RingCore::open(&grant.mapping_name).expect("attach by name");
+        assert_eq!(attached.capacity(), grant.mapping_size);
+        assert!(attached.assert_no_pointers().is_ok());
+    }
+
+    /// Closing a channel tears the ring down: the mapping is unmapped and
+    /// its backing file removed, so the name cannot be attached again and
+    /// a new grant can reuse it.
+    #[test]
+    fn close_channel_tears_down_the_ring() {
+        let state = ControlState::new();
+        state.register_peer(peer("client-a")).unwrap();
+        let grant = state
+            .open_channel("client-a", "ring.teardown", 1024)
+            .expect("grant");
+        assert!(state.ring("ring.teardown").is_some());
+
+        state
+            .close_channel("ring.teardown", &grant.channel_token)
+            .expect("close");
+
+        assert!(state.ring("ring.teardown").is_none());
+        // The backing file is gone: attach by name can no longer succeed.
+        assert!(matches!(
+            RingCore::open(&grant.mapping_name),
+            Err(IpcError::ChannelNotOpen(_))
+        ));
+
+        // The name is reusable by a fresh grant.
+        assert!(state
+            .open_channel("client-a", "ring.teardown", 1024)
+            .is_ok());
+    }
+
+    /// Backpressure policy is per stream: two channels opened with
+    /// different policies carry different enforced behaviors.
+    #[test]
+    fn backpressure_policy_is_per_stream() {
+        let state = ControlState::new();
+        state.register_peer(peer("client-a")).unwrap();
+
+        state
+            .open_channel("client-a", "stream.reject", 64)
+            .expect("rejecting stream");
+        state
+            .open_channel_with_policy(
+                "client-a",
+                "stream.wait",
+                64,
+                RingPolicy::Wait {
+                    timeout: std::time::Duration::from_millis(50),
+                },
+            )
+            .expect("waiting stream");
+
+        let rejecting = state.ring("stream.reject").expect("ring");
+        let waiting = state.ring("stream.wait").expect("ring");
+        assert_eq!(rejecting.policy(), RingPolicy::RejectNewest);
+        assert_eq!(
+            waiting.policy(),
+            RingPolicy::Wait {
+                timeout: std::time::Duration::from_millis(50)
+            }
         );
     }
 }

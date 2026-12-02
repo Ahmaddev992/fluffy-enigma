@@ -28,6 +28,18 @@ pub enum IpcError {
     ChannelNotOpen(String),
     #[error("call failed: {0}")]
     CallFailed(String),
+    // Stage-1 shm ring errors — additive: existing codes and variants
+    // never change (abi.rs versioning rule).
+    #[error("ring full: backpressure refused the write")]
+    RingFull,
+    #[error("ring wait policy timed out")]
+    RingTimeout,
+    #[error("stale ring generation: view attached at {attached}, ring is at {current}")]
+    StaleGeneration { attached: u64, current: u64 },
+    #[error("mapping fault: {0}")]
+    MappingFault(&'static str),
+    #[error("record payload of {len} bytes exceeds the ring MTU of {max}")]
+    RingPayloadTooLarge { len: usize, max: usize },
 }
 
 impl IpcError {
@@ -39,6 +51,11 @@ impl IpcError {
             IpcError::Panic => -3,
             IpcError::ChannelNotOpen(_) => -4,
             IpcError::CallFailed(_) => -5,
+            IpcError::RingFull => -6,
+            IpcError::RingTimeout => -7,
+            IpcError::StaleGeneration { .. } => -8,
+            IpcError::MappingFault(_) => -9,
+            IpcError::RingPayloadTooLarge { .. } => -10,
         }
     }
 }
