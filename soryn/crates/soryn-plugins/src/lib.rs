@@ -86,7 +86,6 @@ mod tests {
     struct StubBridge {
         granted: Vec<String>,
         invocations: StdMutex<Vec<(String, String, serde_json::Value)>>,
-        fail_actions: Vec<String>,
     }
 
     impl StubBridge {
@@ -94,7 +93,6 @@ mod tests {
             Arc::new(Self {
                 granted: granted.iter().map(|s| s.to_string()).collect(),
                 invocations: StdMutex::new(Vec::new()),
-                fail_actions: Vec::new(),
             })
         }
 
@@ -471,8 +469,8 @@ mod tests {
                 &registry,
                 "demo-invoice",
                 |input| {
-                    let ran = input.get("ran").and_then(|v| v.as_bool()).unwrap_or(false);
-                    Ok(serde_json::json!({ "ran": ran || true }))
+                    let _ = input;
+                    Ok(serde_json::json!({ "ran": true }))
                 },
             ))
             .expect("registers");
