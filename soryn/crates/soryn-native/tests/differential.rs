@@ -248,6 +248,9 @@ proptest! {
         // payload selection under both-NaN adds depends on the compiler's
         // operand order in the scalar oracle itself and cannot be a
         // bitwise-stable contract for any implementation.
+        // The generator's values are consumed only by the SIMD kernel
+        // block below; keep the binding live in the scalar-only build too.
+        let _ = &bits;
         #[cfg(feature = "simd-nasm")]
         {
             let fin = |x: u32| f32::from_bits(x & 0xFF7F_FFFF);

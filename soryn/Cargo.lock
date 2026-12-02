@@ -4674,6 +4674,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "soryn-lab"
+version = "0.1.0"
+dependencies = [
+ "hyper-util",
+ "prost",
+ "soryn-ipc",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tower",
+]
+
+[[package]]
 name = "soryn-native"
 version = "0.1.0"
 dependencies = [
@@ -5107,6 +5122,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
