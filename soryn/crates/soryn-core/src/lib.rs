@@ -1,8 +1,26 @@
-//! SORYN core — orchestrator spine.
+//! SORYN core — the orchestrator spine.
 //!
-//! Stage 0 stub: the capability registry, planner, and permission model
-//! land in follow-up stage-0 PRs. This crate is the hub of the four-beat
-//! loop (intent → plan → execute → learn).
+//! The hub of the four-beat loop (intent → plan → execute → learn):
+//! a capability registry with typed metadata, the permission model
+//! gating every invoke, an LLM-agnostic planner contract with a
+//! deterministic stage-0 fallback, and an execute loop that records
+//! a trace the shell can show in the plan/execute/result strip.
+
+pub mod capability;
+pub mod engine;
+pub mod error;
+pub mod permission;
+pub mod planner;
+pub mod registry;
+
+pub use capability::{
+    parse_input, CapabilityMetadata, HandlerFn, HandlerFuture, RegisteredCapability,
+};
+pub use engine::{ExecutionRecord, ExecutionReport, Executor, RunStatus, StepOutcome};
+pub use error::{CoreError, CoreResult};
+pub use permission::{PendingGrant, PermissionStore, Principal, Scope};
+pub use planner::{FallbackPlanner, Intent, Plan, PlanStep, Planner};
+pub use registry::{grant_scope, CapabilityRegistry};
 
 use serde::Serialize;
 
@@ -26,13 +44,6 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Core-layer error type; grows with the planner and permission model.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum CoreError {
-    #[error("intent could not be parsed")]
-    UnknownIntent,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,9 +58,9 @@ mod tests {
     async fn async_smoke() {
         // The orchestrator runs on tokio; prove the runtime links cleanly.
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         })
         .await
-        .expect("runtime responsive");
+        .expect("tokio runtime functional");
     }
 }
