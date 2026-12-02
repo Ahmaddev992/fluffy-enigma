@@ -77,15 +77,24 @@ Julia and the ubuntu job stays Julia-free (house rule).
 ## Sysimage (cold-start mitigation, optional)
 
 Plain warm starts listen in ~3.5 s; the one-time precompile cost is the
-expensive part. A PackageCompiler sysimage front-loads it:
+expensive part. A PackageCompiler sysimage front-loads it. The precompile
+execution file — `sysimage_precompile.jl` in this directory, committed —
+exercises the real gRPC server load path (stack load, generated code,
+handler registration, health flip) without calling `run()`:
 
 ```bash
+# sysimage_env is a build environment, not committed (see .gitignore);
+# it carries this project's pinned Project/Manifest plus PackageCompiler.
 julia --project=sysimage_env -e '
   using PackageCompiler
   create_sysimage(["ProtoBuf", "gRPCServer", "gRPCClient"];
-                  sysimage_path="sysimage/soryn_lab_spike.so")
-'
-julia --project=. -J sysimage/soryn_lab_spike.so server.jl --port 9001
+                  sysimage_path="sysimage/soryn_lab.so",
+                  precompile_execution_file="sysimage_precompile.jl")'
+julia --project=. -J sysimage/soryn_lab.so server.jl --port 9001
 ```
 
-The sysimage is a build artifact; it is not committed.
+Measured baseline-vs-sysimage cold-start numbers (spawn → first healthy
+RPC, median + range, Julia pinned): see
+`../../docs/sysimage-cold-start.md`. The sysimage is a build artifact; it
+is not committed.
+
