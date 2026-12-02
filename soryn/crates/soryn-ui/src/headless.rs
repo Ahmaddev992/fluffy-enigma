@@ -3,6 +3,7 @@
 //! This is what the smoke-run exercises — backend bridge, view-models, and
 //! the scene frame loop — under software rendering or with no GPU at all.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::backend::{
@@ -13,6 +14,10 @@ use crate::scene::model::{AuroraScene, MotionPolicy};
 use crate::scene::renderer::SceneLoop;
 use crate::view::plan_strip::PlanStrip;
 
+/// Unique ring-name suffix per session in this process — mappings must
+/// not collide across repeated headless runs.
+static SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// What one headless session did; printed by the binary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionSummary {
@@ -22,6 +27,13 @@ pub struct SessionSummary {
     pub strip: PlanStrip,
     pub scene_frames: usize,
     pub scene_frames_rendered: bool,
+    /// Stage-1 integration: the three native kernels, executed end to end
+    /// through plan/execute across the C ABI — dot product consumed
+    /// zero-copy from a shm ring (the D4-adopted transport), hash and
+    /// token scan over inline bytes.
+    pub kernel_dot: f64,
+    pub kernel_hash: u64,
+    pub kernel_tokens: usize,
 }
 
 /// Drive one scripted session: catalog → search → chat → intent, with the
@@ -45,6 +57,20 @@ pub async fn run_session(particles: usize, scene_frames: usize) -> Result<Sessio
         soryn_core::Principal::new("soryn.shell"),
     );
     backend.grant_shell_scope();
+    // The kernel capabilities each require their own `native.<kernel>`
+    // scope; the scripted session models the user approving the shell's
+    // kernel intents up front (the interactive flow asks per intent).
+    for scope in [
+        soryn_native::SCAN_TOKENS_CAPABILITY,
+        soryn_native::DOT_F32_CAPABILITY,
+        soryn_native::CHUNK_HASH_CAPABILITY,
+    ] {
+        soryn_core::grant_scope(
+            &registry,
+            backend.principal().clone(),
+            soryn_core::Scope::new(scope),
+        );
+    }
 
     // The scene loop blocks on `Instant` pacing — keep it off the async
     // runtime's threads.
@@ -79,6 +105,44 @@ pub async fn run_session(particles: usize, scene_frames: usize) -> Result<Sessio
         .await
         .map_err(|error| error.to_string())?;
 
+    // Stage-1 integration: a kernel payload produced into a real shm ring,
+    // then executed through plan/execute — the plan step carries the
+    // mapping name and the kernel consumes the frame in place behind the
+    // C ABI (the D4-adopted transport). The other two kernels ride the
+    // same execute path over inline bytes.
+    let dot_ring = format!(
+        "soryn::headless::dot:{}:{}",
+        std::process::id(),
+        SESSION_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let n = 512usize;
+    let dot_a: Vec<f32> = (0..n).map(|i| i as f32 * 0.5).collect();
+    let dot_b: Vec<f32> = (0..n).map(|i| 2.0 - i as f32 * 0.25).collect();
+    let scan_text = b"headless kernels ride the plan and execute path";
+    // Hold the ring open for the session: a graceful drop tears the
+    // mapping down, so it must outlive the kernel intents that read it.
+    let _ring = soryn_native::create_dot_payload_ring(&dot_ring, &dot_a, &dot_b)
+        .map_err(|error| format!("kernel ring setup failed: {error}"))?;
+
+    let kernel_dot = kernel_output(
+        &backend,
+        "run native.dot_f32",
+        serde_json::json!({ "ring": dot_ring }),
+    )
+    .await?;
+    let kernel_hash = kernel_output(
+        &backend,
+        "run native.chunk_hash64",
+        serde_json::json!({ "bytes": scan_text.to_vec() }),
+    )
+    .await?;
+    let kernel_tokens = kernel_output(
+        &backend,
+        "run native.scan_tokens",
+        serde_json::json!({ "bytes": scan_text.to_vec() }),
+    )
+    .await?;
+
     let report = backend
         .submit_intent(
             "run search.query on the scans folder".to_string(),
@@ -100,7 +164,51 @@ pub async fn run_session(particles: usize, scene_frames: usize) -> Result<Sessio
         strip,
         scene_frames,
         scene_frames_rendered,
+        kernel_dot: kernel_dot["dot"].as_f64().unwrap_or(f64::NAN),
+        kernel_hash: kernel_hash["hash"].as_u64().unwrap_or(u64::MAX),
+        kernel_tokens: kernel_tokens["count"].as_u64().unwrap_or(0) as usize,
     })
+}
+
+/// Run one kernel intent through plan/execute and return the capability's
+/// output. The planner turns the text into a step for the kernel's
+/// registry name; the executor's permission check runs first, and the
+/// capability call crosses the C ABI. Any interruption is a typed
+/// session failure.
+async fn kernel_output(
+    backend: &CoreBackend,
+    text: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let report = backend
+        .submit_intent_with_payload(text.to_string(), payload, backend.principal().clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    match report.status {
+        soryn_core::RunStatus::Completed => report
+            .last_output()
+            .cloned()
+            .ok_or_else(|| format!("intent '{text}' completed without output")),
+        soryn_core::RunStatus::Interrupted { error } => {
+            // The status carries the outcome kind; the trace carries the
+            // failed step's own message — surface both.
+            let detail = report
+                .trace
+                .iter()
+                .rev()
+                .find_map(|record| match &record.outcome {
+                    soryn_core::StepOutcome::Failed { message } => {
+                        Some(format!("failed: {message}"))
+                    }
+                    soryn_core::StepOutcome::PermissionDenied { missing_scope, .. } => Some(
+                        format!("permission denied: missing scope '{missing_scope}'"),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "no detail recorded".to_string());
+            Err(format!("intent '{text}' interrupted: {error} — {detail}"))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -134,5 +242,20 @@ mod tests {
         );
         // Frames always ticked; rendering depends on adapter availability.
         assert_eq!(summary.scene_frames, 3);
+
+        // Stage-1 integration: the kernel results from the session match
+        // the direct kernel calls on the same inputs — the full path
+        // (plan → execute → registry → C ABI → kernel, ring for dot_f32)
+        // is bitwise-faithful to calling the kernel directly.
+        let n = 512usize;
+        let dot_a: Vec<f32> = (0..n).map(|i| i as f32 * 0.5).collect();
+        let dot_b: Vec<f32> = (0..n).map(|i| 2.0 - i as f32 * 0.25).collect();
+        let scan_text = b"headless kernels ride the plan and execute path";
+        assert_eq!(
+            summary.kernel_dot,
+            soryn_native::dot_f32(&dot_a, &dot_b) as f64
+        );
+        assert_eq!(summary.kernel_hash, soryn_native::chunk_hash64(scan_text));
+        assert_eq!(summary.kernel_tokens, 8);
     }
 }

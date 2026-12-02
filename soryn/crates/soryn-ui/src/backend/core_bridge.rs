@@ -67,6 +67,25 @@ impl CoreBackend {
         );
     }
 
+    /// Submit an intent whose payload carries the plan's capability
+    /// inputs — the planner hands `intent.payload` to each planned step
+    /// (stage-1 kernels receive ring names and byte payloads this way).
+    pub fn submit_intent_with_payload(
+        &self,
+        text: String,
+        payload: Value,
+        principal: Principal,
+    ) -> BackendFuture<soryn_core::ExecutionReport> {
+        let executor = Arc::clone(&self.executor);
+        Box::pin(async move {
+            let intent = Intent::new(text).with_payload(payload);
+            executor
+                .execute(&intent, &principal)
+                .await
+                .map_err(Self::map_core_error)
+        })
+    }
+
     fn map_core_error(error: CoreError) -> BackendError {
         match error {
             CoreError::UnknownIntent => BackendError::UnknownIntent,

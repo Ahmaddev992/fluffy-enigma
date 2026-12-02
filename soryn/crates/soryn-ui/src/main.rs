@@ -63,6 +63,10 @@ fn headless_main() -> ExitCode {
                 "  scene:        {} frames, rendered={}",
                 summary.scene_frames, summary.scene_frames_rendered
             );
+            println!(
+                "  kernels:      dot_f32={:.4} (shm ring), chunk_hash64={:016x}, scan_tokens={} tokens",
+                summary.kernel_dot, summary.kernel_hash, summary.kernel_tokens
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {

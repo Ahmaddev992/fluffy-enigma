@@ -14,6 +14,7 @@
 //! first-class so flagging one off is a one-line change.
 
 pub mod capability;
+pub mod dispatch;
 pub mod hash;
 pub mod search;
 pub mod text;
@@ -21,6 +22,7 @@ pub mod text;
 pub use capability::{
     register_kernel_capabilities, CHUNK_HASH_CAPABILITY, DOT_F32_CAPABILITY, SCAN_TOKENS_CAPABILITY,
 };
+pub use dispatch::{abi_call, create_dot_payload_ring, register_abi_handlers};
 
 pub use hash::{
     chunk_hash64, chunk_hash64_mirror, chunk_hash64_scalar, fnv1a64, fnv1a64_scalar,
