@@ -39,20 +39,23 @@
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Driver</ConfigurationType>
-    <DriverType>KMDF</DriverType>
+    <!-- A plain minifilter is a WDM driver: DriverType=KMDF would pull
+         WDF entry-point requirements the driver does not satisfy
+         (Microsoft's own minifilter samples use WDM). -->
+    <DriverType>WDM</DriverType>
     <TargetVersion>Windows10</TargetVersion>
     <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
-    <DriverTargetPlatform>Desktop</DriverTargetPlatform>
+    <DriverTargetPlatform>Universal</DriverTargetPlatform>
     <UseDebugLibraries>true</UseDebugLibraries>
     <SignMode>Off</SignMode>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Driver</ConfigurationType>
-    <DriverType>KMDF</DriverType>
+    <DriverType>WDM</DriverType>
     <TargetVersion>Windows10</TargetVersion>
     <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
-    <DriverTargetPlatform>Desktop</DriverTargetPlatform>
+    <DriverTargetPlatform>Universal</DriverTargetPlatform>
     <UseDebugLibraries>false</UseDebugLibraries>
     <SignMode>Off</SignMode>
   </PropertyGroup>
@@ -61,8 +64,10 @@
 
   <PropertyGroup>
     <IncludePath>$(ProjectDir)..\include;$(IncludePath)</IncludePath>
-    <!-- No OutDir override: the CI job msbuilds this .vcxproj directly
-         (no solution file), so $(SolutionDir) would be undefined. -->
+    <!-- Deterministic output dirs: the CI job uploads from here, and
+         there is no solution file, so nothing depends on $(SolutionDir). -->
+    <OutDir>$(ProjectDir)build\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\obj\$(Configuration)\</IntDir>
   </PropertyGroup>
 
   <ItemDefinitionGroup>

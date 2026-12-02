@@ -209,11 +209,18 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Windows SDK + WDK (26100.x, matched pair)
+      - name: Use the image-preinstalled WDK (10.1.26100.4202 + VS extension)
         if: steps.gate.outputs.build == 'true'
-        uses: microsoft/setup-wdk@v1
-        with:
-          wdk-version: 10.0.26100.2454
+        # NOTE: there is no microsoft/setup-wdk action (the referenced
+        # repository does not resolve). The pinned windows-2022 image
+        # ships the WDK, the WDK VS extension (the
+        # WindowsKernelModeDriver10.0 toolset), and the matching
+        # Windows SDK 10.0.26100.0 preinstalled — verified against the
+        # runner-image readme (actions/runner-images, image
+        # 20261129.381.1). Nothing to install; msbuild below is the
+        # consumer. This step just proves the toolset is discoverable.
+        shell: pwsh
+        run: vswhere -latest -products * -property installationPath
 
       - name: Add MSBuild to PATH
         if: steps.gate.outputs.build == 'true'
@@ -221,7 +228,7 @@ jobs:
 
       - name: Build the minifilter (compile-only, unsigned)
         if: steps.gate.outputs.build == 'true'
-        run: msbuild soryn\driver\sorynfs\sorynfs.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=WindowsKernelModeDriver10.0 /p:SignMode=Off /m
+        run: msbuild soryn\driver\sorynfs\sorynfs.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=WindowsKernelModeDriver10.0 /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /m
 
       - name: Upload the driver artifact
         if: steps.gate.outputs.build == 'true'
@@ -229,6 +236,6 @@ jobs:
         with:
           name: sorynfs-sys
           path: |
-            soryn/driver/sorynfs/x64/Release/sorynfs.sys
-            soryn/driver/sorynfs/x64/Release/sorynfs.inf
+            soryn/driver/sorynfs/build/Release/sorynfs.sys
+            soryn/driver/sorynfs/build/Release/sorynfs.inf
           if-no-files-found: error
