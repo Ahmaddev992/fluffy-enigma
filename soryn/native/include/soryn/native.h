@@ -41,6 +41,30 @@ float soryn_dot_f32_avx2(const float *a, const float *b, size_t n);
 /* ABI-version probe embedded in every kernel object. */
 unsigned soryn_abi_version_probe(void);
 
+/* Stage-1 kernel channel calls (soryn_call dispatch).
+ *
+ * A channel opened with a kernel's registry name (`native.scan_tokens`,
+ * `native.dot_f32`, `native.chunk_hash64`) dispatches through
+ * `soryn_call` to the kernel's handler, registered by the owning crate
+ * at startup. The call input is one UTF-8 JSON request object and the
+ * output one UTF-8 JSON response object; the boundary rules stay
+ * byte-level (borrowed input, output released through `soryn_free`).
+ * Channels with no registered handler keep the v1 echo dispatch.
+ * Error reporting is by status code only — v1 `soryn_call` carries no
+ * error text.
+ *
+ *   scan_tokens   request  {"bytes": [u8,...]} | {"ring": "<name>"}
+ *                 response {"count": n, "offsets": [u32,...]}
+ *   dot_f32       request  {"ring": "<name>"} | {"a": [f32,...], "b": [f32,...]}
+ *                 response {"dot": f, "transport": "shm-ring"|"inline"}
+ *   chunk_hash64  request  {"bytes": [u8,...]} | {"ring": "<name>"}
+ *                 response {"hash": u64}
+ *
+ * The `ring` transport consumes the next record of the named
+ * shared-memory ring (stage-1 SPSC ring, FlatBuffers-framed); dot_f32
+ * consumes the frame in place (zero-copy, the profiler-adopted path).
+ * Additive surface: ABI v1 signatures above are frozen. */
+
 #ifdef __cplusplus
 }
 #endif

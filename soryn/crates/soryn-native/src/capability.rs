@@ -5,12 +5,13 @@
 //! `RegisteredCapability` is built here, next to the kernel it wraps —
 //! never in the UI bridge, whose stage-0 stub pattern this replaces.
 //!
-//! Payload transport per kernel follows the D4 copy-path measurements
-//! (`benches/BENCHMARKS.md`, "D4: copy-path measurement"): the ~6 µs copy
-//! is noise for `scan_tokens` (~2%, keep plain FFI) but a third of
-//! end-to-end latency for `chunk_hash64` and `dot_f32` (~31-32%, consume
-//! zero-copy from a shm ring via `{"ring": name}`). Every capability
-//! additionally accepts its payload inline so plans can pass literal data.
+//! Every invocation crosses the C ABI ([`soryn_call`], stage-1
+//! integration): the closure serializes the registry input, a channel
+//! opened with the kernel's registry name carries it through the ABI, and
+//! the kernel handler registered from this crate runs it — permission
+//! gating is the registry's, and the kernel never runs without it. The
+//! wire format and per-kernel payload transport (the D4 copy-path
+//! measurements, `benches/BENCHMARKS.md`) live in [`crate::dispatch`].
 //!
 //! Permission gating is the registry's, not ours: each capability
 //! requires its own `native.<kernel>` scope and `registry.invoke` denies
@@ -18,20 +19,24 @@
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use soryn_core::{CapabilityMetadata, CapabilityRegistry, CoreError, RegisteredCapability, Scope};
-use soryn_ipc::shm::RingCore;
 
-use crate::{chunk_hash64, dot_f32, scan_tokens};
+use crate::dispatch;
 
 pub const SCAN_TOKENS_CAPABILITY: &str = "native.scan_tokens";
 pub const DOT_F32_CAPABILITY: &str = "native.dot_f32";
 pub const CHUNK_HASH_CAPABILITY: &str = "native.chunk_hash64";
 
-/// Register every shipped kernel capability. Duplicate names are a
+/// Register every shipped kernel capability — in the registry and behind
+/// the C ABI dispatch (same names in both tables). Duplicate names are a
 /// programming error, surfaced rather than shadowed (the registry's
 /// fail-closed contract).
 pub fn register_kernel_capabilities(registry: &Arc<CapabilityRegistry>) -> Result<(), CoreError> {
+    dispatch::register_abi_handlers().map_err(|e| CoreError::CapabilityFailed {
+        capability: "native.abi-dispatch".to_string(),
+        message: e.to_string(),
+    })?;
     pollster::block_on(async {
         registry.register(scan_tokens_capability()).await?;
         registry.register(dot_f32_capability()).await?;
@@ -42,8 +47,8 @@ pub fn register_kernel_capabilities(registry: &Arc<CapabilityRegistry>) -> Resul
 
 /// `native.scan_tokens` — token-start offsets for a byte payload.
 ///
-/// Input: `{"bytes": [u8, ...]}` or `{"ring": "<mapping name>"}` (the
-/// measured copy-out path). Output: `{"count": n, "offsets": [u32, ...]}`.
+/// Input: `{"bytes": [u8, ...]}` or `{"ring": "<mapping name>"}`. Output:
+/// `{"count": n, "offsets": [u32, ...]}`.
 fn scan_tokens_capability() -> RegisteredCapability {
     let metadata = CapabilityMetadata::new(
         SCAN_TOKENS_CAPABILITY,
@@ -53,24 +58,15 @@ fn scan_tokens_capability() -> RegisteredCapability {
     .requiring(Scope::new(SCAN_TOKENS_CAPABILITY));
 
     RegisteredCapability::new(metadata, |input: Value| async move {
-        let bytes = payload_bytes(&input)?;
-        // A token starts at most every other byte; data.len() is the
-        // safe upper bound the kernel caps at.
-        let mut offsets = vec![0u32; bytes.len()];
-        let count = scan_tokens(&bytes, &mut offsets);
-        offsets.truncate(count);
-        Ok(json!({ "count": count, "offsets": offsets }))
+        dispatch::abi_call(SCAN_TOKENS_CAPABILITY, &input)
     })
 }
 
 /// `native.dot_f32` — dot product of two f32 vectors.
 ///
-/// Input (the adopted, zero-copy transport): `{"ring": "<mapping name>"}`
-/// whose next record carries the two vectors packed back to back as
-/// little-endian f32 (equal halves). Input (inline convenience):
-/// `{"a": [f32, ...], "b": [f32, ...]}`. Output: `{"dot": f32}`. NaN/Inf
-/// inputs are outside the bitwise contract (see `search.rs`); serde_json
-/// serializes a non-finite result as `null`.
+/// Input: `{"ring": "<mapping name>"}` (the adopted, zero-copy transport)
+/// or `{"a": [f32, ...], "b": [f32, ...]}` (inline convenience). Output:
+/// `{"dot": f32, "transport": ...}`.
 fn dot_f32_capability() -> RegisteredCapability {
     let metadata = CapabilityMetadata::new(
         DOT_F32_CAPABILITY,
@@ -80,23 +76,7 @@ fn dot_f32_capability() -> RegisteredCapability {
     .requiring(Scope::new(DOT_F32_CAPABILITY));
 
     RegisteredCapability::new(metadata, |input: Value| async move {
-        // Adopted path (per measurement): payload stays in the mapping —
-        // the kernel reads borrowed bytes, nothing is copied out.
-        if let Some(name) = input["ring"].as_str() {
-            let dot = dot_from_ring(name)?;
-            return Ok(json!({ "dot": dot, "transport": "shm-ring" }));
-        }
-
-        let a = inline_floats(&input, "a")?;
-        let b = inline_floats(&input, "b")?;
-        if a.len() != b.len() {
-            return Err(format!(
-                "dot_f32 vectors differ in length: {} vs {}",
-                a.len(),
-                b.len()
-            ));
-        }
-        Ok(json!({ "dot": dot_f32(&a, &b), "transport": "inline" }))
+        dispatch::abi_call(DOT_F32_CAPABILITY, &input)
     })
 }
 
@@ -115,104 +95,18 @@ fn chunk_hash_capability() -> RegisteredCapability {
     .requiring(Scope::new(CHUNK_HASH_CAPABILITY));
 
     RegisteredCapability::new(metadata, |input: Value| async move {
-        let bytes = payload_bytes(&input)?;
-        Ok(json!({ "hash": chunk_hash64(&bytes) }))
+        dispatch::abi_call(CHUNK_HASH_CAPABILITY, &input)
     })
-}
-
-// --- payload plumbing ----------------------------------------------------
-
-/// Payload bytes for the plain-FFI kernels: inline `bytes` array, or the
-/// next record off a ring by mapping name. The ring path here is the
-/// measured copy-out (`RingConsumer::read`): for these workloads the copy
-/// is not the bottleneck, so the simpler owned-buffer call wins.
-fn payload_bytes(input: &Value) -> Result<Vec<u8>, String> {
-    if let Some(name) = input["ring"].as_str() {
-        let record = ring_record(name)?;
-        return Ok(record.1);
-    }
-    if let Some(bytes) = input["bytes"].as_array() {
-        let parsed: Option<Vec<u8>> = bytes.iter().map(|v| v.as_u64().map(|n| n as u8)).collect();
-        return parsed.ok_or_else(|| "bytes array holds non-integer values".to_string());
-    }
-    Err("missing payload: expected 'bytes' array or 'ring' name".to_string())
-}
-
-/// The next record off a ring: `(schema_id, payload)`.
-fn ring_record(name: &str) -> Result<(u32, Vec<u8>), String> {
-    let ring = RingCore::open(name).map_err(|e| e.to_string())?;
-    let consumer = ring.create_consumer();
-    let record = consumer
-        .read()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("ring '{name}' holds no record"))?;
-    Ok((record.schema_id, record.payload))
-}
-
-/// The dot product of the packed f32 halves in the next record of a ring,
-/// read zero-copy: the kernel consumes borrowed mapping bytes and the
-/// frame is committed after the computation.
-fn dot_from_ring(name: &str) -> Result<f32, String> {
-    let ring = RingCore::open(name).map_err(|e| e.to_string())?;
-    let consumer = ring.create_consumer();
-    let frame = consumer
-        .read_in_place()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("ring '{name}' holds no record"))?;
-
-    let payload = frame.payload();
-    // Two equal halves of little-endian f32.
-    if payload.len() % 8 != 0 || payload.is_empty() {
-        return Err(format!(
-            "ring payload of {} bytes is not two equal f32 halves",
-            payload.len()
-        ));
-    }
-    let floats = host_f32s(payload)?;
-    let (a, b) = floats.split_at(floats.len() / 2);
-
-    let dot = dot_f32(a, b);
-    frame.commit();
-    Ok(dot)
-}
-
-/// The payload as an `f32` view — zero-copy on little-endian hosts (every
-/// stage-1 target). The frame's payload offset is 4-aligned by the ring
-/// layout (page base + 128-byte header + 8-byte-aligned frames), so the
-/// cast always succeeds on a live frame; a big-endian host is refused
-/// rather than silently paying the copy the adoption measured away.
-fn host_f32s(payload: &[u8]) -> Result<&[f32], String> {
-    #[cfg(target_endian = "little")]
-    {
-        bytemuck::try_cast_slice(payload).map_err(|e| format!("payload not f32-castable: {e}"))
-    }
-    #[cfg(not(target_endian = "little"))]
-    {
-        let _ = payload;
-        Err("shm ring f32 transport requires a little-endian host".to_string())
-    }
-}
-
-/// Inline f32 array from `input[key]`.
-fn inline_floats(input: &Value, key: &str) -> Result<Vec<f32>, String> {
-    let values = input[key]
-        .as_array()
-        .ok_or_else(|| format!("missing '{key}' float array"))?;
-    values
-        .iter()
-        .map(|v| {
-            v.as_f64()
-                .map(|f| f as f32)
-                .ok_or_else(|| format!("'{key}' holds a non-numeric value"))
-        })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{chunk_hash64, dot_f32};
+    use serde_json::json;
     use soryn_core::{CoreError, Principal};
     use soryn_ipc::shm::{next_generation, schema_id, RingOptions, RingPolicy};
+    use soryn_ipc::RingCore;
 
     fn registry_with_kernels() -> Arc<CapabilityRegistry> {
         let registry = Arc::new(CapabilityRegistry::new());

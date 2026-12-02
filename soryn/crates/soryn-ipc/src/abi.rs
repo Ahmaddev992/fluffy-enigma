@@ -9,6 +9,8 @@
 //! - No panic or unwind ever crosses the boundary: every export is wrapped
 //!   in [`catch_unwind`] and converts to an error code.
 
+use std::collections::HashMap;
+
 /// ABI version stamp carried at the head of every public struct.
 pub const ABI_VERSION: u32 = 1;
 
@@ -99,6 +101,54 @@ pub struct SorynChannel {
 }
 
 const SORYN_OK: i32 = 0;
+
+/// A kernel call handler behind [`soryn_call`] (stage-1 dispatch seam).
+///
+/// The handler receives the borrowed call input and returns the full
+/// output buffer; [`soryn_call`] wraps it in [`catch_unwind`], leaks the
+/// output with an exact-capacity allocation, and hands it to the caller
+/// under the paired [`soryn_free`] contract.
+pub type CallHandler = fn(&[u8]) -> Result<Vec<u8>, IpcError>;
+
+/// The process-wide kernel dispatch table, consulted by [`soryn_call`].
+fn call_handlers() -> &'static std::sync::Mutex<HashMap<String, CallHandler>> {
+    static HANDLERS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, CallHandler>>> =
+        std::sync::OnceLock::new();
+    HANDLERS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// Register the call handler for a kernel channel name (`native.<kernel>`).
+///
+/// The owning crate registers its kernels at startup; a channel opened
+/// with that name then dispatches through [`soryn_call`] to the handler
+/// instead of the stage-0 echo. Registering the *same* handler for a name
+/// again is idempotent (startup code may re-run); registering a
+/// *different* handler is refused — the dispatch table is fail-closed,
+/// never silently rebound.
+pub fn register_call_handler(name: &str, handler: CallHandler) -> Result<(), IpcError> {
+    let mut handlers = call_handlers().lock().expect("call-handler table poisoned");
+    match handlers.get(name) {
+        // Fn-pointer identity by address: re-registering the same handler
+        // is idempotent, a different one is refused (fail-closed table).
+        Some(registered) if std::ptr::fn_addr_eq(*registered, handler) => Ok(()),
+        Some(_) => Err(IpcError::InvalidArgument(
+            "call handler already registered for this channel name",
+        )),
+        None => {
+            handlers.insert(name.to_owned(), handler);
+            Ok(())
+        }
+    }
+}
+
+/// The registered handler for a channel name, if any.
+fn call_handler(name: &str) -> Option<CallHandler> {
+    call_handlers()
+        .lock()
+        .expect("call-handler table poisoned")
+        .get(name)
+        .copied()
+}
 
 /// Return the ABI version this build speaks (`soryn_abi_version`).
 ///
@@ -197,17 +247,26 @@ pub unsafe extern "C" fn soryn_call(
         let channel = unsafe { &*(channel as *const SafeChannel) };
         let input = borrowed_slice(input, input_len).unwrap_or(&[]);
 
-        // Hand the output buffer to the caller: allocated here with
-        // capacity == len exactly (so `soryn_free` can rebuild the Vec
-        // soundly), leaked, and rebuilt inside `soryn_free`.
-        let mut result = Vec::with_capacity(input.len());
-        result.extend_from_slice(input);
-        // The stage-0 dispatch marks the channel's name into the output so
-        // the round trip proves which handle served the call. Bulk kernels
-        // replace this in stage 1.
-        result.extend_from_slice(channel.name.as_bytes());
+        // Stage-1 kernel dispatch: a channel opened with a registered
+        // kernel name hands the borrowed input to that kernel's handler
+        // (registered by the owning crate through `register_call_handler`).
+        // Unregistered channels keep the stage-0 echo, which proves which
+        // handle served the call.
+        let result = match call_handler(&channel.name) {
+            Some(handler) => handler(input)?,
+            None => {
+                let mut echoed = Vec::with_capacity(input.len());
+                echoed.extend_from_slice(input);
+                echoed.extend_from_slice(channel.name.as_bytes());
+                echoed
+            }
+        };
+
+        // Normalize to an exactly-sized allocation before leaking:
+        // `soryn_free` rebuilds the Vec with capacity == len, so a spare
+        // capacity from the handler's buffer growth must not survive.
         let len = result.len();
-        let mut result = std::mem::ManuallyDrop::new(result);
+        let mut result = std::mem::ManuallyDrop::new(Vec::from(result.into_boxed_slice()));
         let ptr = result.as_mut_ptr();
 
         // SAFETY: `out` and `out_len` were checked non-null above; the
@@ -425,6 +484,51 @@ mod tests {
     #[test]
     fn safe_wrapper_rejects_bad_names() {
         assert!(Channel::open("").is_err());
+    }
+
+    /// Stage-1 dispatch: a channel opened with a registered kernel name
+    /// runs the handler instead of the echo; re-registering the same
+    /// handler is idempotent, a different handler is refused.
+    #[test]
+    fn registered_kernel_channel_dispatches_through_soryn_call() {
+        fn upper(input: &[u8]) -> Result<Vec<u8>, IpcError> {
+            Ok(input.to_ascii_uppercase())
+        }
+        fn different(_: &[u8]) -> Result<Vec<u8>, IpcError> {
+            Ok(Vec::new())
+        }
+        register_call_handler("test.upper", upper).expect("register");
+        register_call_handler("test.upper", upper).expect("idempotent re-register");
+        assert!(register_call_handler("test.upper", different).is_err());
+
+        let channel = Channel::open("test.upper").expect("open");
+        let out = channel.call(b"soryn").expect("call");
+        assert_eq!(out, b"SORYN");
+
+        // Empty output from a handler is a valid round trip too.
+        let empty = channel.call(b"").expect("call empty");
+        assert!(empty.is_empty());
+
+        // Unregistered channels keep the stage-0 echo.
+        let echo = Channel::open("test.echo").expect("open echo");
+        assert_eq!(echo.call(b"ab").expect("call"), b"abtest.echo");
+    }
+
+    /// A panicking handler is contained by the boundary: the caller sees
+    /// the panic error code, never a cross-boundary unwind.
+    #[test]
+    fn panicking_kernel_handler_is_contained() {
+        fn boom(_: &[u8]) -> Result<Vec<u8>, IpcError> {
+            panic!("kernel panic");
+        }
+        register_call_handler("test.boom", boom).expect("register");
+
+        let channel = Channel::open("test.boom").expect("open");
+        let err = channel.call(b"x").expect_err("panic contained");
+        match err {
+            IpcError::CallFailed(message) => assert!(message.contains("-3")),
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     /// Non-UTF-8 names are rejected by the raw boundary — exercised there,
