@@ -5,6 +5,7 @@ members = [
     "crates/soryn-ipc",
     "crates/soryn-ai",
     "crates/soryn-automation",
+    "crates/soryn-lab",
     "crates/soryn-ui",
     "crates/soryn-native",
     "crates/soryn-plugins",

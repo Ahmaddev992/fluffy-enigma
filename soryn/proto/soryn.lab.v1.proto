@@ -1,0 +1,45 @@
+// SORYN lab service, version 1.
+//
+// The lab tier carries control-rate analytics calls (usage analytics,
+// anomaly detection, ranking — stage-2 deliverable D4). Bulk tensors and
+// arrays never flow here: they ride the shm rings behind the OpenChannel
+// grant with FlatBuffers schema ids >= 3, exactly like every other bulk
+// stream (one job per channel, spec "The Interop Layer").
+//
+// The lab service is served by a sidecar process (Julia in D4; Mojo as an
+// experimental backend). Lifecycle — spawn, health, shutdown, restart — is
+// owned by the soryn-lab host crate over grpc.health.v1 (see
+// crates/soryn-lab) plus this contract.
+//
+// Versioning: field numbers are never reused; breaking changes are a new
+// package (soryn.lab.v2), never a mutation of v1 (same rules as
+// soryn.control.v1).
+syntax = "proto3";
+
+package soryn.lab.v1;
+
+service Lab {
+  // Transport round-trip. Carries no analytics semantics: it exists so the
+  // sidecar transport (spawn, connect, health, typed errors) is verifiable
+  // end to end before any pipeline is built on it — stage-2 D1 acceptance.
+  //
+  // Pipeline calls (analytics, anomaly detection, ranking) append below as
+  // new rpcs; that is additive, never a mutation of Echo.
+  rpc Echo (EchoRequest) returns (EchoResponse);
+}
+
+message EchoRequest {
+  string payload = 1;
+  // When set, the service must fail the call with this gRPC status code
+  // name (e.g. "INVALID_ARGUMENT"). Gives clients a stable probe for typed
+  // error mapping on every backend implementation, including the Julia
+  // spike server. Empty = normal echo.
+  optional string fail_with = 2;
+}
+
+message EchoResponse {
+  string payload = 1;
+  // Per-service monotonic call count, assigned by the serving side. Lets
+  // tests observe that distinct calls reached the sidecar.
+  uint64 sequence = 2;
+}

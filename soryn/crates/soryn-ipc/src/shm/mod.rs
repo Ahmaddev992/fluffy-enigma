@@ -1007,9 +1007,18 @@ mod tests {
         std::mem::forget(producer);
         ring.rearm();
 
-        assert!(matches!(
-            consumer.read_in_place(),
-            Err(IpcError::StaleGeneration { attached, .. })
-        ));
+        match consumer.read_in_place() {
+            Err(IpcError::StaleGeneration {
+                attached: observed, ..
+            }) => {
+                assert_eq!(
+                    observed, attached,
+                    "rejection cites the generation the view attached at"
+                );
+            }
+            Err(other) => panic!("expected stale-generation rejection, got {other}"),
+            Ok(Some(_)) => panic!("expected stale-generation rejection, got a frame"),
+            Ok(None) => panic!("expected stale-generation rejection, got an empty ring"),
+        }
     }
 }

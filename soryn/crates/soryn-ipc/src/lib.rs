@@ -16,6 +16,7 @@
 pub mod abi;
 pub mod control;
 pub mod controlpb;
+pub mod labpb;
 pub mod shm;
 
 pub use abi::{abi_compatible, register_call_handler, CallHandler, Channel, IpcError, ABI_VERSION};
