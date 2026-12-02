@@ -20,8 +20,23 @@
 extern "C" {
 #endif
 
-/* FNV-1a 64-bit over a byte buffer (D1 skeleton; SIMD body lands in D2). */
+/* FNV-1a 64-bit over a byte buffer. */
 uint64_t soryn_fnv1a64_avx2(const uint8_t *data, size_t len);
+
+/* D2 kernels — each pairs with a scalar oracle in crates/soryn-native/src.
+ * Every export is additive: ABI v1 signatures are frozen. */
+
+/* Chunked xxhash-style 64-bit mixer (hash.rs oracle). */
+uint64_t soryn_chunk_hash64_avx2(const uint8_t *data, size_t len);
+
+/* Whitespace-delimited token-start scan (text.rs oracle): writes at most
+ * `cap` token-start offsets to `out`, returns the number written. */
+size_t soryn_scan_tokens_avx2(const uint8_t *data, size_t len,
+                              uint32_t *out, size_t cap);
+
+/* Fixed-order f32 dot product (search.rs oracle defines the summation
+ * contract); returns in xmm0 for both ABIs. */
+float soryn_dot_f32_avx2(const float *a, const float *b, size_t n);
 
 /* ABI-version probe embedded in every kernel object. */
 unsigned soryn_abi_version_probe(void);

@@ -13,3 +13,11 @@ default = []
 simd-nasm = []
 
 [dependencies]
+
+[dev-dependencies]
+# Fuzz corpus for the three-layer differential harness.
+proptest = "1"
+
+[[bench]]
+name = "wall_clock"
+harness = false

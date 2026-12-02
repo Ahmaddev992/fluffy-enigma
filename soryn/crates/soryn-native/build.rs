@@ -28,12 +28,21 @@ fn main() {
 /// - `apple` → Mach-O64
 /// - everything else → ELF64
 ///
-/// Link wiring (static archive per family) lands with the D2 kernels; D1
-/// proves the assemble-inside-cargo path on every CI family.
+/// (source path under `native/kernels/`, object name) — one entry per
+/// exported kernel. Objects are handed to the linker directly via
+/// `rustc-link-arg*` so no archive step is needed and every object
+/// format (ELF64 / Win64 COFF / Mach-O64) links unchanged.
 #[cfg(feature = "simd-nasm")]
-fn compile_nasm_kernels(out_dir: &PathBuf) {
+fn compile_nasm_kernels(out_dir: &std::path::Path) {
     use std::env;
     use std::process::Command;
+
+    const KERNELS: &[(&str, &str)] = &[
+        ("hash/fnv1a64_avx2.asm", "fnv1a64_avx2"),
+        ("hash/chunk_hash64_avx2.asm", "chunk_hash64_avx2"),
+        ("text/scan_tokens_avx2.asm", "scan_tokens_avx2"),
+        ("search/dot_f32_avx2.asm", "dot_f32_avx2"),
+    ];
 
     let env_target = env::var("TARGET").expect("TARGET set by cargo");
     let target: &str = &env_target;
@@ -48,21 +57,35 @@ fn compile_nasm_kernels(out_dir: &PathBuf) {
     println!("cargo:rerun-if-changed=../../native/kernels");
     println!("cargo:rerun-if-changed=../../native/include");
 
-    let src = PathBuf::from("../../native/kernels/hash/fnv1a64_avx2.asm");
-    let obj = out_dir.join(format!("fnv1a64_avx2.{ext}"));
-    let status = Command::new("nasm")
-        .arg("-f")
-        .arg(format)
-        .arg("-I")
-        .arg("../../native/include/")
-        .arg(&src)
-        .arg("-o")
-        .arg(&obj)
-        .status()
-        .unwrap_or_else(|e| {
-            panic!("nasm not found (feature simd-nasm requires NASM on PATH): {e}")
-        });
-    if !status.success() {
-        panic!("nasm failed for fnv1a64_avx2");
+    for (src, name) in KERNELS {
+        let src = PathBuf::from("../../native/kernels").join(src);
+        let obj = out_dir.join(format!("{name}.{ext}"));
+        let status = Command::new("nasm")
+            .arg("-f")
+            .arg(format)
+            .arg("-I")
+            .arg("../../native/include/")
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj)
+            .status()
+            .unwrap_or_else(|e| {
+                panic!("nasm not found (feature simd-nasm requires NASM on PATH): {e}")
+            });
+        if !status.success() {
+            panic!("nasm failed for {name}");
+        }
+        // Link the object into every target that pulls in soryn-native —
+        // `rustc-link-arg` covers bins, benches, cdylibs AND test binaries
+        // (the differential harness links the raw exports); emitting the
+        // `-tests` variant as well would duplicate each object.
+        //
+        // No `canonicalize()`: on Windows it yields a `\\?\` verbatim
+        // UNC path that GNU ld rejects. OUT_DIR is already absolute;
+        // forward slashes are accepted by both MSVC and GNU ld.
+        println!(
+            "cargo:rustc-link-arg={}",
+            obj.display().to_string().replace('\\', "/")
+        );
     }
 }
