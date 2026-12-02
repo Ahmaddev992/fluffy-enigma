@@ -4660,6 +4660,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "soryn-broker"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "soryn-core",
+ "soryn-fsevents",
+ "soryn-ipc",
+ "soryn-lab",
+ "soryn-plugins",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "soryn-core"
 version = "0.1.0"
 dependencies = [

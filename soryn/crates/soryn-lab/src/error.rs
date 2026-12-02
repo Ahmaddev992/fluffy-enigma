@@ -17,6 +17,12 @@ pub enum LabError {
     #[error("sidecar at {endpoint} reported health {status} (waiting for SERVING)")]
     NotServing { endpoint: String, status: String },
 
+    /// The endpoint answered the health probe with `SERVICE_UNKNOWN` —
+    /// it serves gRPC but not the configured contract. A configuration
+    /// error, not a slow init: never retried.
+    #[error("sidecar at {endpoint} does not serve the configured health contract")]
+    ServiceUnknown { endpoint: String },
+
     /// The init budget expired without a SERVING health answer. The last
     /// probe error is preserved in `message`.
     #[error("sidecar at {endpoint} never reported SERVING (budget exhausted): {message}")]
@@ -104,6 +110,7 @@ impl LabError {
             LabError::Spawn { .. } => "spawn",
             LabError::Connect { .. } => "connect",
             LabError::NotServing { .. } => "health",
+            LabError::ServiceUnknown { .. } => "service_unknown",
             LabError::HealthTimeout { .. } => "health_timeout",
             LabError::Rpc { .. } => "rpc",
             LabError::ChildDied { .. } => "child_died",
@@ -160,6 +167,9 @@ mod tests {
             LabError::NotServing {
                 endpoint: "unix:/tmp/x".into(),
                 status: "NOT_SERVING".into(),
+            },
+            LabError::ServiceUnknown {
+                endpoint: "unix:/tmp/x".into(),
             },
             LabError::HealthTimeout {
                 endpoint: "unix:/tmp/x".into(),

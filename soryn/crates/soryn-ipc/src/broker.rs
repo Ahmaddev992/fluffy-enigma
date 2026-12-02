@@ -59,6 +59,12 @@ pub const MAX_EVENT_BATCH_BYTES: usize = 4096;
 /// enough to be observed, oldest entries drop first.
 pub const LOG_CAPACITY: usize = 1024;
 
+/// Bounded accepted-event retention (`take_events`): the newest events
+/// the app-side source replays, oldest dropped first. Transport-level
+/// retention only — the fs-event layer's query/replay is the durable
+/// record.
+pub const EVENT_RETENTION: usize = 256;
+
 /// Upper bound on first-connect retries for the broker-side client. The
 /// broker starts while the host's endpoint is by construction "just
 /// about to exist"; a single connect attempt turns a scheduling race
@@ -300,14 +306,47 @@ pub enum BatchRejection {
     TooLarge { size: usize, budget: usize },
     #[error("watch {watch_id} is not active (revoked or unknown at the last revalidation)")]
     WatchNotActive { watch_id: u64 },
+    /// The batch's per-broker sequence went backwards or repeated — a
+    /// restarted broker re-presenting stale data. The batch is refused
+    /// whole (fail-closed); the host cannot know what else was lost.
+    #[error("batch sequence {sequence} does not follow the broker's last sequence {last} (broker restarted or events were replayed)")]
+    SequenceGoneBackwards { sequence: u64, last: u64 },
+}
+
+/// Delivered accepted events plus revalidation outcomes — the sink the
+/// serving task feeds and the app-side `FileEventSource` consumes (D4):
+/// accepted file events reach the fs-event layer through `take_events`,
+/// and a restarted broker's revalidation (revoked/unknown watches)
+/// surfaces as dropped source watches instead of silent resurrection.
+pub trait EventSink: Send + Sync + 'static {
+    fn on_batch(&self, batch: &EventBatch);
+    fn on_revalidate(&self, decisions: &[WatchDecision]);
 }
 
 /// Shared app-side broker transport state: init gate, accepted watches,
-/// and the bounded event log. Cheap to clone through an `Arc` by the
+/// the bounded event log, the last accepted sequence per broker session,
+/// and retained events. Cheap to clone through an `Arc` by the
 /// serving task and the health service.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct BrokerState {
     inner: Mutex<Inner>,
+}
+
+impl std::fmt::Debug for BrokerState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inner = self
+            .inner
+            .lock()
+            .expect("broker state lock is never poisoned while held correctly");
+        f.debug_struct("BrokerState")
+            .field("initialized", &inner.initialized)
+            .field("client_name", &inner.client_name)
+            .field("accepted_watches", &inner.accepted_watches)
+            .field("last_sequence", &inner.last_sequence)
+            .field("retained_events", &inner.events.len())
+            .field("log_entries", &inner.log.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -315,6 +354,13 @@ struct Inner {
     initialized: bool,
     client_name: Option<String>,
     accepted_watches: HashSet<u64>,
+    /// Highest accepted batch sequence within the current broker
+    /// session; reset on every revalidate (a new session's sequences
+    /// restart from its own monotonic series — the proto's restart
+    /// rule — so going backwards is only a fault inside one session).
+    last_sequence: Option<u64>,
+    /// Accepted events, newest at the back, capped at [`EVENT_RETENTION`].
+    events: VecDeque<EventBatch>,
     log: VecDeque<BrokerLogEntry>,
 }
 
@@ -398,6 +444,10 @@ impl BrokerState {
         inner.initialized = true;
         inner.client_name = Some(client_name.to_string());
         inner.accepted_watches = accepted.iter().copied().collect();
+        // A new broker session starts its own monotonic sequence series
+        // (the proto's restart rule); the previous session's watermark
+        // must not reject the fresh series' early batches.
+        inner.last_sequence = None;
         inner.record(BrokerLogEntry::Connected {
             client_name: client_name.to_string(),
         });
@@ -409,6 +459,68 @@ impl BrokerState {
             inner.record(BrokerLogEntry::WatchRefused { watch_id });
         }
         decisions
+    }
+
+    /// Sequence-aware batch gate + retention: mutates state (watermark,
+    /// retained events) and feeds `sink` only when the batch is accepted.
+    /// Split from [`Self::accept_batch`] so the original pure gate and
+    /// every existing caller stay untouched.
+    pub fn accept_batch_with_sink(
+        &self,
+        batch: &EventBatch,
+        size: usize,
+        sink: Option<&dyn EventSink>,
+    ) -> Result<(), BatchRejection> {
+        let watch_ids: Vec<u64> = batch.events.iter().map(|e| e.watch_id).collect();
+        // Sequence continuity within one broker session, checked under a
+        // scoped guard: the guard must be gone before any `self.record` call
+        // (record re-locks the same std mutex — re-entrant lock is deadlock).
+        let stale: Option<BatchRejection> = {
+            let inner = self
+                .inner
+                .lock()
+                .expect("broker state lock is never poisoned while held correctly");
+            inner.last_sequence.and_then(|last| {
+                (batch.sequence <= last).then_some(BatchRejection::SequenceGoneBackwards {
+                    sequence: batch.sequence,
+                    last,
+                })
+            })
+        };
+        if let Some(rejection) = stale {
+            self.record(BrokerLogEntry::BatchRefused {
+                reason: rejection.to_string(),
+            });
+            return Err(rejection);
+        }
+        self.accept_batch(batch.sequence, &watch_ids, size)?;
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("broker state lock is never poisoned while held correctly");
+        inner.last_sequence = Some(batch.sequence);
+        inner.events.push_back(batch.clone());
+        if inner.events.len() > EVENT_RETENTION {
+            inner.events.pop_front();
+        }
+        drop(inner);
+        if let Some(sink) = sink {
+            sink.on_batch(batch);
+        }
+        Ok(())
+    }
+
+    /// Snapshot of the retained accepted events, oldest first (bounded
+    /// at [`EVENT_RETENTION`] — the transport-level replay surface the
+    /// app-side `fs.events` query draws from).
+    pub fn take_events(&self) -> Vec<EventBatch> {
+        self.inner
+            .lock()
+            .expect("broker state lock is never poisoned while held correctly")
+            .events
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Gate one batch against the init gate, the size budget, and the
@@ -514,11 +626,14 @@ impl Inner {
 // ---------------------------------------------------------------------------
 
 /// The app-side `soryn.broker.v1.Broker` service: revalidates watch
-/// rules on every Connect and gates every batch.
+/// rules on every Connect and gates every batch. An optional
+/// [`EventSink`] receives accepted batches and revalidation outcomes —
+/// the delivery path to the app-side fs-event source (D4).
 #[derive(Clone)]
 pub struct BrokerService {
     state: std::sync::Arc<BrokerState>,
     authorizer: std::sync::Arc<dyn WatchRuleAuthorizer>,
+    sink: Option<std::sync::Arc<dyn EventSink>>,
 }
 
 impl std::fmt::Debug for BrokerService {
@@ -526,6 +641,7 @@ impl std::fmt::Debug for BrokerService {
         f.debug_struct("BrokerService")
             .field("state", &self.state)
             .field("authorizer", &"Arc<dyn WatchRuleAuthorizer>")
+            .field("sink", &"Option<Arc<dyn EventSink>>")
             .finish()
     }
 }
@@ -535,7 +651,18 @@ impl BrokerService {
         state: std::sync::Arc<BrokerState>,
         authorizer: std::sync::Arc<dyn WatchRuleAuthorizer>,
     ) -> Self {
-        BrokerService { state, authorizer }
+        BrokerService {
+            state,
+            authorizer,
+            sink: None,
+        }
+    }
+
+    /// Attach the delivery sink (accepted batches + revalidation
+    /// outcomes flow to the app-side source).
+    pub fn with_sink(mut self, sink: std::sync::Arc<dyn EventSink>) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     fn rejection_to_status(rejection: BatchRejection) -> Status {
@@ -548,6 +675,9 @@ impl BrokerService {
             }
             BatchRejection::WatchNotActive { .. } => {
                 Status::permission_denied(format!("broker.watch_refused: {rejection}"))
+            }
+            BatchRejection::SequenceGoneBackwards { .. } => {
+                Status::invalid_argument(format!("broker.sequence_regressed: {rejection}"))
             }
         }
     }
@@ -565,6 +695,9 @@ impl Broker for BrokerService {
             &request.watches,
             self.authorizer.as_ref(),
         );
+        if let Some(sink) = self.sink.as_ref() {
+            sink.on_revalidate(&decisions);
+        }
         Ok(Response::new(ConnectResponse { decisions }))
     }
 
@@ -574,13 +707,11 @@ impl Broker for BrokerService {
     ) -> Result<Response<PushEventsResponse>, Status> {
         let batch = request.into_inner();
         let size = batch.encoded_len();
-        let watch_ids: Vec<u64> = batch.events.iter().map(|e| e.watch_id).collect();
         self.state
-            .accept_batch(batch.sequence, &watch_ids, size)
+            .accept_batch_with_sink(&batch, size, self.sink.as_ref().map(|s| s.as_ref()))
             .map_err(BrokerService::rejection_to_status)?;
-        Ok(Response::new(PushEventsResponse {
-            accepted: watch_ids.len() as u64,
-        }))
+        let accepted = batch.events.len() as u64;
+        Ok(Response::new(PushEventsResponse { accepted }))
     }
 }
 
