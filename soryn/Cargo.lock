@@ -4333,6 +4333,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "soryn-native"
+version = "0.1.0"
+
+[[package]]
 name = "soryn-ui"
 version = "0.1.0"
 dependencies = [
