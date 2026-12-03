@@ -48,10 +48,12 @@ SORYNFS_STATE g_SorynFs;
 static NTSTATUS
 SorynFsConnectNotify(
     _In_ PFLT_PORT ClientPort,
-    _In_ PVOID ServerPortCookie,
+    _In_opt_ PVOID ServerPortCookie,
     _In_reads_bytes_opt_(SizeOfContext) PVOID ConnectionContext,
     _In_ ULONG SizeOfContext,
-    _Outptr_result_maybenull_ PFLT_PORT *ConnectionCookie
+    /* PVOID* per PFLT_CONNECT_NOTIFY in the pinned kit — PFLT_PORT is
+     * itself a PVOID handle typedef. */
+    _Outptr_result_maybenull_ PVOID *ConnectionCookie
     )
 {
     NTSTATUS status;
@@ -115,7 +117,8 @@ SorynFsDisconnectNotify(
  */
 static NTSTATUS
 SorynFsMessageNotify(
-    _In_reads_bytes_opt_(InputBufferLength) PVOID PortBuffer,
+    _In_opt_ PVOID PortCookie,
+    _In_reads_bytes_opt_(InputBufferLength) PVOID InputBuffer,
     _In_ ULONG InputBufferLength,
     _Out_writes_bytes_to_opt_(OutputBufferLength, *ReturnOutputBufferLength) PVOID OutputBuffer,
     _In_ ULONG OutputBufferLength,
@@ -127,14 +130,15 @@ SorynFsMessageNotify(
     USHORT kind;
 
     *ReturnOutputBufferLength = 0;
+    UNREFERENCED_PARAMETER(PortCookie);
     UNREFERENCED_PARAMETER(OutputBuffer);
     UNREFERENCED_PARAMETER(OutputBufferLength);
 
-    if (PortBuffer == NULL) {
+    if (InputBuffer == NULL) {
         InterlockedIncrement(&g_SorynFs.Refused);
         return STATUS_INVALID_PARAMETER;
     }
-    bytes = (PUCHAR)PortBuffer;
+    bytes = (PUCHAR)InputBuffer;
 
     /* Bounded length first: the fixed header ends at offset 48 (five
      * u64 + four u16 in the packed wire struct the contract pins).
@@ -292,7 +296,7 @@ SorynFsPreCreate(
  * link count reached zero (queried — Parameters.Cleanup carries no
  * attributes), MODIFIED otherwise: content became final.
  */
-static VOID
+static FLT_POSTOP_CALLBACK_STATUS
 SorynFsPostCleanup(
     _Inout_ PFLT_CALLBACK_DATA Data,
     _In_ PCFLT_RELATED_OBJECTS FltObjects,
@@ -309,13 +313,13 @@ SorynFsPostCleanup(
     UNREFERENCED_PARAMETER(CompletionContext);
 
     if (FlagOn(Flags, FLTFL_POST_OPERATION_DRAINING)) {
-        return;
+        return FLT_POSTOP_FINISHED_PROCESSING;
     }
 
     status = FltGetFileNameInformation(
         Data, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &nameInfo);
     if (!NT_SUCCESS(status)) {
-        return;
+        return FLT_POSTOP_FINISHED_PROCESSING;
     }
 
     RtlZeroMemory(&linkInfo, sizeof(linkInfo));
@@ -334,6 +338,7 @@ SorynFsPostCleanup(
 
     SorynFsRecordEvent(action, nameInfo);
     FltReleaseFileNameInformation(nameInfo);
+    return FLT_POSTOP_FINISHED_PROCESSING;
 }
 
 /*
