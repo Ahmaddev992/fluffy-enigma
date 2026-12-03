@@ -1,0 +1,24 @@
+<!--
+  Directory.Build.props — msbuild imports this automatically for every
+  project under soryn/driver/. It points the WDK driver build at the
+  pinned NuGet-restored kit (soryn/driver/packages.config) instead of
+  the runner image's mutable preinstalled WDK. Same wiring as
+  microsoft/Windows-driver-samples.
+
+  - The WDK package props set WDKContentRoot and WindowsSdkDir to the
+    pinned package's c\ folder, so the WindowsKernelModeDriver10.0
+    toolset loads WindowsDriver.common.targets, tools, onecoreuap.ias,
+    and the km/shared/um headers/libs from the pinned kit.
+  - The SDK packages supply the rest of the SDK (crt, um libs, winmd).
+  - Exists() guards keep local builds working when the packages folder
+    has not been restored (the image's preinstalled WDK/SDK is used
+    then, which is fine locally but no longer trusted in CI).
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\build\native\Microsoft.Windows.WDK.x64.props"
+          Condition="Exists('packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\build\native\Microsoft.Windows.WDK.x64.props') and '$(Platform)' == 'x64'" />
+  <Import Project="packages\Microsoft.Windows.SDK.CPP.x64.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.x64.props"
+          Condition="Exists('packages\Microsoft.Windows.SDK.CPP.x64.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.x64.props') and '$(Platform)' == 'x64'" />
+  <Import Project="packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.props"
+          Condition="Exists('packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.props')" />
+</Project>
