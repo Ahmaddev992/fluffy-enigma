@@ -21,4 +21,25 @@
           Condition="Exists('packages\Microsoft.Windows.SDK.CPP.x64.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.x64.props') and '$(Platform)' == 'x64'" />
   <Import Project="packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.props"
           Condition="Exists('packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.props')" />
+
+  <!--
+    Tool-bin wiring the NuGet kits expect but do not set themselves: the
+    package props define only WDKContentRoot/WindowsSdkDir/WDK_NuGet.
+    Without WDKBinRoot/WindowsSDKVersionedBinRoot, WindowsDriver.Common.targets
+    resolves InfToolPath to an empty root and msbuild dies with
+    'TRACKER : error TRK0005: Failed to locate: "stampinf.exe"' (run
+    47105109472) — the toolset invokes these tools through ToolPath, not
+    the process PATH, so a GITHUB_PATH entry cannot fix it. The targets'
+    WDK_NuGet branch (the branch that exists for exactly this NuGet
+    layout) takes InfToolPath from $(WDKBinRoot)\x64\ — stampinf.exe
+    ships only under x64 in the kit — and the shared SDK tools (tracewpp,
+    ctrpp, rc, mc) from $(WindowsSDKVersionedBinRoot). The Exists() guard
+    keeps local, unrestored builds on the image's preinstalled kit.
+  -->
+  <PropertyGroup Condition="'$(Platform)' == 'x64' and Exists('packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0\x64\stampinf.exe')">
+    <WDKBinRoot>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0</WDKBinRoot>
+    <WDKBinRoot_x64>$(WDKBinRoot)\x64</WDKBinRoot_x64>
+    <WDKBinRoot_x86>$(WDKBinRoot)\x86</WDKBinRoot_x86>
+    <WindowsSDKVersionedBinRoot>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\c\bin\10.0.26100.0</WindowsSDKVersionedBinRoot>
+  </PropertyGroup>
 </Project>
