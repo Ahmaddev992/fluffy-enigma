@@ -209,18 +209,62 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Use the image-preinstalled WDK (10.1.26100.4202 + VS extension)
+      - name: Provision the pinned WDK kit (NuGet 10.0.26100.6584)
         if: steps.gate.outputs.build == 'true'
-        # NOTE: there is no microsoft/setup-wdk action (the referenced
-        # repository does not resolve). The pinned windows-2022 image
-        # ships the WDK, the WDK VS extension (the
-        # WindowsKernelModeDriver10.0 toolset), and the matching
-        # Windows SDK 10.0.26100.0 preinstalled — verified against the
-        # runner-image readme (actions/runner-images, image
-        # 20261129.381.1). Nothing to install; msbuild below is the
-        # consumer. This step just proves the toolset is discoverable.
+        # The runner image's preinstalled WDK drifted (failing run
+        # 47098741712: "Unable to load DLL 'x86\InfVerif.dll'", the same
+        # job was green at base 55c7209), so the job no longer trusts the
+        # image for kit content. The kit is pinned and restored from
+        # NuGet — Microsoft's supported CI distribution since WDK
+        # 10.0.26100.1 — and wired into msbuild by
+        # soryn/driver/Directory.Build.props (the same pattern
+        # microsoft/Windows-driver-samples uses). Build number 26100
+        # matches the project's WindowsTargetPlatformVersion
+        # 10.0.26100.0 (kit versioning requires matching build numbers;
+        # QFEs need not match). The image's WDK VS extension still
+        # supplies the WindowsKernelModeDriver10.0 toolset registration
+        # itself; every tool, header, lib, and targets file the build
+        # executes comes from this pinned package.
         shell: pwsh
-        run: vswhere -latest -products * -property installationPath
+        run: |
+          $ErrorActionPreference = 'Stop'
+          nuget restore soryn\driver\packages.config `
+            -PackagesDirectory soryn\driver\packages `
+            -NonInteractive
+          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c\bin\10.0.26100.0')) {
+            throw 'Pinned WDK 10.0.26100.6584 did not restore to the expected layout'
+          }
+
+      - name: Copy the x64 InfVerif engine into the x86 path (pinned kit)
+        if: steps.gate.outputs.build == 'true'
+        # WORKAROUND — explicit, and INF verification still runs (this is
+        # NOT SkipPackageVerification): the WindowsKernelModeDriver
+        # toolset probes the INF-verification engine at
+        # <WDKBinRoot>\x86\InfVerif.dll, but WDK build-26100 kits (NuGet
+        # and MSI alike) stopped shipping an x86 InfVerif.dll; the runner
+        # image used to paper over that and no longer does, producing the
+        # "Unable to load DLL 'x86\InfVerif.dll'" drift failure (run
+        # 47098741712). Copy the pinned kit's own x64 engine (and its
+        # HLK sibling) into the x86 paths the toolset probes — inside the
+        # pinned package only, never the machine install — so the INF
+        # verification step executes unmodified against a kit we control.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c'
+          $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
+          $targets = @(
+            (Join-Path $pkg 'bin\10.0.26100.0\x86'),
+            (Join-Path $pkg 'build\10.0.26100.0\bin\x86')
+          )
+          foreach ($dst in $targets) {
+            New-Item -ItemType Directory -Force -Path $dst | Out-Null
+            Copy-Item (Join-Path $engine 'infverif.dll') $dst -Force
+            Copy-Item (Join-Path $engine 'infverifhlk.dll') $dst -Force
+          }
+          if (-not (Test-Path (Join-Path $targets[0] 'InfVerif.dll'))) {
+            throw 'x86 InfVerif.dll workaround copy failed'
+          }
 
       - name: Add MSBuild to PATH
         if: steps.gate.outputs.build == 'true'
