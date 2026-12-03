@@ -72,9 +72,8 @@ fn headless_main(screenshot: Option<String>) -> ExitCode {
                 "  scene:        {} frames, rendered={}",
                 summary.scene_frames, summary.scene_frames_rendered
             );
-            match &summary.screenshot {
-                Some(path) => println!("  screenshot:   {}", path.display()),
-                None => {}
+            if let Some(path) = &summary.screenshot {
+                println!("  screenshot:   {}", path.display());
             }
             println!(
                 "  kernels:      dot_f32={:.4} (shm ring), chunk_hash64={:016x}, scan_tokens={} tokens",
