@@ -338,6 +338,26 @@ jobs:
         if: steps.gate.outputs.build == 'true'
         uses: microsoft/setup-msbuild@v2
 
+      - name: Prefer the 64-bit MSBuild node
+        if: steps.gate.outputs.build == 'true'
+        # The InfVerif build task P/Invokes the InfVerif engine inside the
+        # MSBuild node process. The pinned NuGet kit ships the engine only
+        # as x64 (no x86 build exists in any 26100 kit), and the x64 DLL
+        # cannot load into the 32-bit node that setup-msbuild puts on PATH
+        # (run 47111576130: "Incorrect format", HRESULT 0x8007000B). Put
+        # the VS amd64 MSBuild dir at the FRONT of PATH (GITHUB_PATH
+        # additions are prepended) so `msbuild` resolves to the 64-bit
+        # exe and the x64 engine loads natively. INF verification still
+        # runs, unmodified, against the pinned kit's engine.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild64 = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild64) { throw 'amd64 MSBuild.exe not found via vswhere' }
+          Write-Host "amd64 MSBuild: $msbuild64"
+          Add-Content $env:GITHUB_PATH (Split-Path $msbuild64)
+
       - name: Build the minifilter (compile-only, unsigned)
         if: steps.gate.outputs.build == 'true'
         shell: pwsh
