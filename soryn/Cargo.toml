@@ -29,6 +29,8 @@ iced = "0.13"
 wgpu = "24"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
+# Debug capture (OD-5 D2): PNG encoding for the scene readback path.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # SORYN stage-0 spine: local-first, on-device desktop AI environment.
 # Each crate below is a component from the architecture spec (soryn/README.md).
