@@ -175,9 +175,9 @@ async fn automatic_use_plan_executes_plugin_and_lab_steps() {
         other => panic!("plugin step executed, got {other:?}"),
     };
     assert_eq!(plugin_output["result"]["invoices"], 2);
-    assert_eq!(
+    assert!(
         plugin_output["result"]["read_from"].as_str().is_some(),
-        true
+        "read_from should be present in the plugin result"
     );
     assert_eq!(plugin_output["invocations"][0]["capability"], "fs");
     assert_eq!(plugin_output["invocations"][0]["action"], "read");
