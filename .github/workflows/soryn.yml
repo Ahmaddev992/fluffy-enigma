@@ -231,7 +231,9 @@ jobs:
           nuget restore soryn\driver\packages.config `
             -PackagesDirectory soryn\driver\packages `
             -NonInteractive
-          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c\bin\10.0.26100.0')) {
+          # packages.config-style restore uses the <Id>.<version> folder
+          # convention under the packages directory.
+          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0')) {
             throw 'Pinned WDK 10.0.26100.6584 did not restore to the expected layout'
           }
 
@@ -251,7 +253,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c'
+          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c'
           $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
           $targets = @(
             (Join-Path $pkg 'bin\10.0.26100.0\x86'),
