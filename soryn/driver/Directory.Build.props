@@ -24,19 +24,20 @@
 
   <!--
     Tool-bin wiring the NuGet kits expect but do not set themselves: the
-    package props define only WDKContentRoot/WindowsSdkDir/WDK_NuGet.
-    Without WDKBinRoot/WindowsSDKVersionedBinRoot, WindowsDriver.Common.targets
-    resolves InfToolPath to an empty root and msbuild dies with
-    'TRACKER : error TRK0005: Failed to locate: "stampinf.exe"' (run
-    47105109472) — the toolset invokes these tools through ToolPath, not
-    the process PATH, so a GITHUB_PATH entry cannot fix it. The targets'
-    WDK_NuGet branch (the branch that exists for exactly this NuGet
-    layout) takes InfToolPath from $(WDKBinRoot)\x64\ — stampinf.exe
-    ships only under x64 in the kit — and the shared SDK tools (tracewpp,
-    ctrpp, rc, mc) from $(WindowsSDKVersionedBinRoot). The Exists() guard
-    keeps local, unrestored builds on the image's preinstalled kit.
+    package props define only WDKContentRoot/WindowsSdkDir/WDK_NuGet, while
+    WindowsDriver.Common.targets resolves the WDK tools (StampInf task ->
+    ToolPath="$(InfToolPath)") from the WDKBinRoot* family and the shared
+    SDK tools (tracewpp, ctrpp, rc, mc) from WindowsSDKVersionedBinRoot.
+    Without them, InfToolPath collapses to an empty root and msbuild dies
+    with 'TRACKER : error TRK0005: Failed to locate: "stampinf.exe"'.
+    File-level definitions alone proved insufficient on CI — the toolset
+    props imported later re-derived them (run 47107040660) — so the
+    workflow passes them as GLOBAL /p: properties; this PropertyGroup
+    remains for local builds where the packages are restored. Anchored to
+    $(MSBuildThisFileDirectory) so the guard is independent of how relative
+    paths resolve in imported files.
   -->
-  <PropertyGroup Condition="'$(Platform)' == 'x64' and Exists('packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0\x64\stampinf.exe')">
+  <PropertyGroup Condition="'$(Platform)' == 'x64' and Exists('$(MSBuildThisFileDirectory)packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0\x64\stampinf.exe')">
     <WDKBinRoot>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0</WDKBinRoot>
     <WDKBinRoot_x64>$(WDKBinRoot)\x64</WDKBinRoot_x64>
     <WDKBinRoot_x86>$(WDKBinRoot)\x86</WDKBinRoot_x86>

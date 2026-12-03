@@ -310,7 +310,32 @@ jobs:
 
       - name: Build the minifilter (compile-only, unsigned)
         if: steps.gate.outputs.build == 'true'
-        run: msbuild soryn\driver\sorynfs\sorynfs.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=WindowsKernelModeDriver10.0 /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /m
+        shell: pwsh
+        # The WDK/SDK NuGet kits define WDKContentRoot/WindowsSdkDir/WDK_NuGet
+        # but NEVER define WDKBinRoot, WDKBinRoot_x64/x86, or
+        # WindowsSDKVersionedBinRoot — the properties
+        # WindowsDriver.Common.targets resolves stampinf/Inf2Cat/wmimofck from
+        # (StampInf task -> ToolPath="$(InfToolPath)"; the WDK_NuGet branch
+        # derives InfToolPath from $(WDKBinRoot)\x64\, where stampinf.exe
+        # ships in the kit). They MUST be passed as GLOBAL properties:
+        # file-level definitions in Directory.Build.props (0708cff) were
+        # still re-derived by later-imported toolset props and the build
+        # failed with TRK0005 again (run 47107040660). Global /p: properties
+        # cannot be overridden by any import. Versions must match
+        # soryn/driver/packages.config.
+        run: |
+          $wdkBin = "$PWD\soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0"
+          $sdkBin = "$PWD\soryn\driver\packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\c\bin\10.0.26100.0"
+          if (-not (Test-Path "$wdkBin\x64\stampinf.exe")) { throw "pinned WDK kit not restored at $wdkBin" }
+          msbuild soryn\driver\sorynfs\sorynfs.vcxproj `
+            /p:Configuration=Release /p:Platform=x64 `
+            /p:PlatformToolset=WindowsKernelModeDriver10.0 `
+            /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 `
+            "/p:WDKBinRoot=$wdkBin" `
+            "/p:WDKBinRoot_x64=$wdkBin\x64" `
+            "/p:WDKBinRoot_x86=$wdkBin\x86" `
+            "/p:WindowsSDKVersionedBinRoot=$sdkBin" `
+            /m
 
       - name: Upload the driver artifact
         if: steps.gate.outputs.build == 'true'
