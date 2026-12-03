@@ -90,7 +90,14 @@ pub async fn run_session(
     let scene_handle = tokio::task::spawn_blocking({
         let screenshot = screenshot.clone();
         move || {
-            let renderer = crate::scene::SceneRenderer::try_new(320, 180);
+            // Capture mode renders at evidence resolution (shorter edge
+            // >= 720px for QA evidence); the plain smoke run stays small.
+            let (width, height) = if screenshot.is_some() {
+                (1280, 720)
+            } else {
+                (320, 180)
+            };
+            let renderer = crate::scene::SceneRenderer::try_new(width, height);
             let mut scene_loop = SceneLoop::new(
                 AuroraScene::new(particles, 42, MotionPolicy::Animated),
                 renderer,
