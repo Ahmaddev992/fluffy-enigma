@@ -15,6 +15,7 @@ use soryn_lab::mock::unique_socket_path;
 use soryn_lab::process::SpawnSpec;
 use soryn_lab::restart::RestartPolicy;
 use soryn_lab::FakeSleeper;
+use soryn_lab::LabClient;
 use soryn_lab::Phase;
 use soryn_lab::SidecarConfig;
 use soryn_lab::SidecarEndpoint;
@@ -232,4 +233,52 @@ fn default_host_uses_the_tokio_sleeper() {
         unique_socket_path("soryn-lab-default"),
     )));
     assert_eq!(host.phase(), Phase::Connecting);
+}
+
+/// Regression (OD-5): eight concurrent `serve_mock` instances must all
+/// come up on distinct sockets and answer an echo. The pre-fix
+/// `unique_socket_path` discriminated on the timestamp alone, so calls
+/// landing in the same clock tick collided — either an EADDRINUSE panic
+/// from the bind, or the stale-socket `remove_file` silently stealing a
+/// live server's endpoint. The per-process sequence counter makes the
+/// collision impossible; this test would hang or panic on the old code.
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_serve_mock_no_collision() {
+    const N: usize = 8;
+
+    let endpoints: Vec<SidecarEndpoint> = {
+        // Drive all eight servers concurrently — spawned tasks interleave
+        // on the test runtime, the exact same-tick race the pre-fix
+        // helper lost.
+        let handles: Vec<_> = (0..N)
+            .map(|_| tokio::spawn(serve_mock(Duration::ZERO)))
+            .collect();
+        let mut endpoints = Vec::with_capacity(N);
+        for handle in handles {
+            endpoints.push(handle.await.expect("serve_mock task never panics"));
+        }
+        endpoints
+    };
+
+    // Every endpoint is distinct — no two servers share a socket path.
+    let mut labels: Vec<String> = endpoints.iter().map(|e| e.label()).collect();
+    labels.sort();
+    let unique = labels.len();
+    labels.dedup();
+    assert_eq!(
+        labels.len(),
+        unique,
+        "concurrent serve_mock calls must not collide on one socket"
+    );
+
+    // Each server is alive and answers its own echo: a stolen path would
+    // leave one endpoint unreachable or answering for another server.
+    for (i, endpoint) in endpoints.iter().enumerate() {
+        let (channel, _guard) = soryn_lab::mock::connect_mock(endpoint).await;
+        let client = LabClient::from_channel(endpoint.label(), channel);
+        let payload = format!("concurrent-{i}");
+        let response = client.echo(payload.clone()).await.expect("echo works");
+        assert_eq!(response.payload, payload);
+    }
 }

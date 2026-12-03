@@ -370,11 +370,35 @@ pub(crate) fn open_channel(
     crate::client::connect_channel(endpoint)
 }
 
-/// A fresh, collision-free socket path under the temp dir.
+/// A fresh, collision-free socket path under the temp dir. The sequence
+/// counter makes collisions impossible even where the clock's real
+/// granularity is coarser than a nanosecond — CI VMs are exactly such
+/// places (same shape as `soryn_ipc::unique_unix_path`).
 pub fn unique_socket_path(prefix: &str) -> PathBuf {
+    use std::sync::atomic::AtomicU64;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock is after epoch")
         .as_nanos();
-    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}.sock", std::process::id()))
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{nanos}-{seq}.sock",
+        std::process::id()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_socket_path;
+
+    /// Two consecutive calls must never collide: the timestamp alone is
+    /// not a discriminator on clocks coarser than a nanosecond (CI VMs),
+    /// so the per-process sequence counter has to carry the difference.
+    #[test]
+    fn consecutive_unique_socket_paths_are_distinct() {
+        let a = unique_socket_path("soryn-lab-uniq");
+        let b = unique_socket_path("soryn-lab-uniq");
+        assert_ne!(a, b, "back-to-back socket paths must differ");
+    }
 }
