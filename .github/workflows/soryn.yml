@@ -199,6 +199,15 @@ jobs:
             if [[ -z "$before" || "$before" == 0000000000000000000000000000000000000000 ]]; then
               changed="soryn/driver/"   # new branch: validate the tree
             else
+              # A shallow checkout may not contain the push's base commit
+              # (run 47104374802: 'fatal: bad object 55c7209...' made the
+              # gate crash, build stayed unset, and every gated step was
+              # silently skipped while the job still reported success —
+              # a false green). Fetch the base commit so the diff works;
+              # if it still cannot be computed, the step fails loudly
+              # rather than defaulting to a skip.
+              git cat-file -e "$before^{commit}" 2>/dev/null \
+                || git fetch --no-tags origin "$before"
               changed="$(git diff --name-only "$before" HEAD \
                 | grep -E '^(soryn/driver/|\.github/workflows/soryn\.yml)' || true)"
             fi
@@ -231,27 +240,32 @@ jobs:
           nuget restore soryn\driver\packages.config `
             -PackagesDirectory soryn\driver\packages `
             -NonInteractive
-          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c\bin\10.0.26100.0')) {
+          # packages.config-style restore uses the <Id>.<version> folder
+          # convention under the packages directory.
+          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0')) {
             throw 'Pinned WDK 10.0.26100.6584 did not restore to the expected layout'
           }
 
-      - name: Copy the x64 InfVerif engine into the x86 path (pinned kit)
+      - name: Wire the pinned WDK tools (PATH + x86 InfVerif engine)
         if: steps.gate.outputs.build == 'true'
         # WORKAROUND — explicit, and INF verification still runs (this is
         # NOT SkipPackageVerification): the WindowsKernelModeDriver
-        # toolset probes the INF-verification engine at
-        # <WDKBinRoot>\x86\InfVerif.dll, but WDK build-26100 kits (NuGet
-        # and MSI alike) stopped shipping an x86 InfVerif.dll; the runner
-        # image used to paper over that and no longer does, producing the
-        # "Unable to load DLL 'x86\InfVerif.dll'" drift failure (run
-        # 47098741712). Copy the pinned kit's own x64 engine (and its
-        # HLK sibling) into the x86 paths the toolset probes — inside the
-        # pinned package only, never the machine install — so the INF
-        # verification step executes unmodified against a kit we control.
+        # toolset invokes WDK tools by bare name ("stampinf.exe ...",
+        # TRK0005 in run 47104374802) and probes the INF-verification
+        # engine at <WDKBinRoot>\x86\InfVerif.dll, but the NuGet kit has
+        # no PATH integration and ships no x86 InfVerif.dll (the runner
+        # image used to paper over both and no longer does — the
+        # "Unable to load DLL 'x86\InfVerif.dll'" drift failure, run
+        # 47098741712). Put the pinned kit's own bin dirs on PATH for the
+        # msbuild step (bare stampinf.exe then resolves to the pinned
+        # kit's x64 tool), and copy its x64 InfVerif engine (and HLK
+        # sibling) into the x86 paths the toolset probes — inside the
+        # pinned package only, never the machine install — so INF
+        # verification executes unmodified against a kit we control.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c'
+          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c'
           $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
           $targets = @(
             (Join-Path $pkg 'bin\10.0.26100.0\x86'),
@@ -265,6 +279,10 @@ jobs:
           if (-not (Test-Path (Join-Path $targets[0] 'InfVerif.dll'))) {
             throw 'x86 InfVerif.dll workaround copy failed'
           }
+          # Bare-name tool resolution (stampinf.exe et al.) for all
+          # subsequent steps, including msbuild.
+          Add-Content $env:GITHUB_PATH (Join-Path $pkg 'bin\10.0.26100.0\x64')
+          Add-Content $env:GITHUB_PATH (Join-Path $pkg 'bin\10.0.26100.0\x86')
 
       - name: Add MSBuild to PATH
         if: steps.gate.outputs.build == 'true'
