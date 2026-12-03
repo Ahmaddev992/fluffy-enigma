@@ -21,4 +21,26 @@
           Condition="Exists('packages\Microsoft.Windows.SDK.CPP.x64.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.x64.props') and '$(Platform)' == 'x64'" />
   <Import Project="packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.props"
           Condition="Exists('packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\build\native\Microsoft.Windows.SDK.cpp.props')" />
+
+  <!--
+    Tool-bin wiring the NuGet kits expect but do not set themselves: the
+    package props define only WDKContentRoot/WindowsSdkDir/WDK_NuGet, while
+    WindowsDriver.Common.targets resolves the WDK tools (StampInf task ->
+    ToolPath="$(InfToolPath)") from the WDKBinRoot* family and the shared
+    SDK tools (tracewpp, ctrpp, rc, mc) from WindowsSDKVersionedBinRoot.
+    Without them, InfToolPath collapses to an empty root and msbuild dies
+    with 'TRACKER : error TRK0005: Failed to locate: "stampinf.exe"'.
+    File-level definitions alone proved insufficient on CI — the toolset
+    props imported later re-derived them (run 47107040660) — so the
+    workflow passes them as GLOBAL /p: properties; this PropertyGroup
+    remains for local builds where the packages are restored. Anchored to
+    $(MSBuildThisFileDirectory) so the guard is independent of how relative
+    paths resolve in imported files.
+  -->
+  <PropertyGroup Condition="'$(Platform)' == 'x64' and Exists('$(MSBuildThisFileDirectory)packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0\x64\stampinf.exe')">
+    <WDKBinRoot>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0</WDKBinRoot>
+    <WDKBinRoot_x64>$(WDKBinRoot)\x64</WDKBinRoot_x64>
+    <WDKBinRoot_x86>$(WDKBinRoot)\x86</WDKBinRoot_x86>
+    <WindowsSDKVersionedBinRoot>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\c\bin\10.0.26100.0</WindowsSDKVersionedBinRoot>
+  </PropertyGroup>
 </Project>

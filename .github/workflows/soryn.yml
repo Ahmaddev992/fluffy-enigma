@@ -11,7 +11,12 @@ on:
       - ".github/workflows/soryn.yml"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Key on the BRANCH, not github.ref: a branch push and its pull_request
+  # event have different refs (refs/heads/x vs refs/pull/N/merge) but
+  # identical code, so the ref-keyed group let both run at once (PR #29:
+  # the two events built the same head seconds apart with opposite
+  # gate outcomes). head_ref is set on pull_request; ref_name on push.
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -190,23 +195,47 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # TWO-DOT diffs only. The checkout is shallow (fetch-depth 1),
+          # so a three-dot (merge-base) diff has no common ancestor and
+          # crashes: run 47105136528 died with 'fatal:
+          # origin/release/od5...HEAD: no merge base', build stayed
+          # unset, and every gated step was silently skipped while the
+          # job still reported success — a false green. Two-dot diffs
+          # need only the two fetched tips, which a shallow checkout has.
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             git fetch --no-tags origin "${{ github.base_ref }}"
-            changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-              | grep -E '^(soryn/driver/|\.github/workflows/soryn\.yml)' || true)"
+            base="origin/${{ github.base_ref }}"
           else
             before="${{ github.event.before }}"
             if [[ -z "$before" || "$before" == 0000000000000000000000000000000000000000 ]]; then
-              changed="soryn/driver/"   # new branch: validate the tree
+              base=""   # new branch: validate the tree
             else
-              changed="$(git diff --name-only "$before" HEAD \
-                | grep -E '^(soryn/driver/|\.github/workflows/soryn\.yml)' || true)"
+              # A shallow checkout may not contain the push's base commit
+              # (run 47104374802: 'fatal: bad object 55c7209...'). Fetch
+              # it so the diff works; if it still cannot be computed, the
+              # step fails loudly rather than defaulting to a skip.
+              git cat-file -e "$before^{commit}" 2>/dev/null \
+                || git fetch --no-tags origin "$before"
+              base="$before"
             fi
+          fi
+          if [[ -z "$base" ]]; then
+            changed="soryn/driver/"
+          else
+            changed="$(git diff --name-only "$base" HEAD \
+              | grep -E '^(soryn/driver/|\.github/workflows/soryn\.yml)' || true)"
           fi
           if [[ -n "$changed" ]]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
+            # A skip must never look like an unexplained pass.
             echo "build=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### WDK build skipped by the change gate"
+              echo "No paths matching soryn/driver/ or .github/workflows/soryn.yml changed vs \`${base}\`, so the pinned-kit compile is skipped by design (Rust-only changes are covered by the other jobs)."
+              echo "The change gate is deterministic across push and pull_request events (two-dot diff vs the fetched base tip)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false: no driver/workflow changes vs ${base}"
           fi
 
       - name: Provision the pinned WDK kit (NuGet 10.0.26100.6584)
@@ -231,48 +260,132 @@ jobs:
           nuget restore soryn\driver\packages.config `
             -PackagesDirectory soryn\driver\packages `
             -NonInteractive
-          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c\bin\10.0.26100.0')) {
+          # packages.config-style restore uses the <Id>.<version> folder
+          # convention under the packages directory.
+          if (-not (Test-Path 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0')) {
             throw 'Pinned WDK 10.0.26100.6584 did not restore to the expected layout'
           }
 
-      - name: Copy the x64 InfVerif engine into the x86 path (pinned kit)
+      - name: Wire the pinned WDK tools (PATH + x86 InfVerif engine)
         if: steps.gate.outputs.build == 'true'
         # WORKAROUND — explicit, and INF verification still runs (this is
-        # NOT SkipPackageVerification): the WindowsKernelModeDriver
-        # toolset probes the INF-verification engine at
-        # <WDKBinRoot>\x86\InfVerif.dll, but WDK build-26100 kits (NuGet
-        # and MSI alike) stopped shipping an x86 InfVerif.dll; the runner
-        # image used to paper over that and no longer does, producing the
-        # "Unable to load DLL 'x86\InfVerif.dll'" drift failure (run
-        # 47098741712). Copy the pinned kit's own x64 engine (and its
-        # HLK sibling) into the x86 paths the toolset probes — inside the
-        # pinned package only, never the machine install — so the INF
-        # verification step executes unmodified against a kit we control.
+        # NOT SkipPackageVerification): the runner's WDK VS extension drives
+        # the MSI-era flat toolset, whose Otherwise branch resolves every
+        # WDK tool from WDKBinRoot_x86 — but the NuGet kit ships
+        # stampinf.exe/wmimofck.exe ONLY under x64 (its x86 dir holds just
+        # Inf2Cat/aitstatic), and the drift removed the x86 InfVerif engine
+        # the InfVerif task probes at <WDKContentRoot>build\bin\x86
+        # ("Unable to load DLL 'x86\InfVerif.dll'", run 47098741712; and
+        # "TRK0005: Failed to locate stampinf.exe", runs 47105109472 and
+        # 47108378827). Copy the pinned kit's x64 tools (x64 exes run fine
+        # on the x64 runner) into every x86 probe root: the kit's versioned
+        # and flat bin dirs, and the machine kit's build\\bin\\x86 when it
+        # exists. This mirrors the kit layout onto the layout the toolset
+        # actually probes — nothing is skipped and no machine install is
+        # modified beyond adding the missing engine files.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64\c'
+          $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c'
+          $x64 = Join-Path $pkg 'bin\10.0.26100.0\x64'
+          if (-not (Test-Path (Join-Path $x64 'stampinf.exe'))) { throw "pinned WDK kit not restored at $x64" }
           $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
-          $targets = @(
-            (Join-Path $pkg 'bin\10.0.26100.0\x86'),
-            (Join-Path $pkg 'build\10.0.26100.0\bin\x86')
+          if (-not (Test-Path (Join-Path $engine 'infverif.dll'))) { throw "InfVerif engine missing in pinned kit at $engine" }
+
+          # 1) stampinf.exe et al. into the kit's versioned x86 dir — the
+          #    dir WDKBinRoot_x86 points at (MSBuild global /p: in the build
+          #    step), which the Otherwise branch of every targets variant
+          #    uses as the tool lookup dir. Copy the whole x64 set so the
+          #    tools' runtime DLLs (ucrtbase, api-ms-win-*, DbgHelp) come
+          #    along; Inf2Cat.exe already ships in x86 and is untouched
+          #    (no name collisions with the x64 set).
+          $verX86 = Join-Path $pkg 'bin\10.0.26100.0\x86'
+          New-Item -ItemType Directory -Force -Path $verX86 | Out-Null
+          Copy-Item (Join-Path $x64 '*') $verX86 -Force
+          # The InfVerif engine is NOT in the kit's x64 bin dir (it lives in
+          # build\10.0.26100.0\bin\x64), so copy it into the versioned x86
+          # dir separately — the toolset probes WDKBinRoot_x86 for it too.
+          Copy-Item (Join-Path $engine 'infverif.dll') $verX86 -Force
+          Copy-Item (Join-Path $engine 'infverifhlk.dll') $verX86 -Force
+
+          # 2) the InfVerif engine into every x86 root the task assembly
+          #    may probe: the kit's versioned bin, the kit's flat bin
+          #    (what <WDKContentRoot>build\\bin resolves to when the
+          #    extension's flat targets drive the build), and the machine
+          #    kit's flat bin (what it resolves to when the pkg props are
+          #    not imported, e.g. local builds).
+          $engineTargets = @(
+            (Join-Path $pkg 'build\10.0.26100.0\bin\x86'),
+            (Join-Path $pkg 'build\bin\x86'),
+            'C:\Program Files (x86)\Windows Kits\10\build\bin\x86'
           )
-          foreach ($dst in $targets) {
-            New-Item -ItemType Directory -Force -Path $dst | Out-Null
-            Copy-Item (Join-Path $engine 'infverif.dll') $dst -Force
-            Copy-Item (Join-Path $engine 'infverifhlk.dll') $dst -Force
+          foreach ($dst in $engineTargets) {
+            if (Test-Path (Split-Path $dst)) {
+              New-Item -ItemType Directory -Force -Path $dst | Out-Null
+              Copy-Item (Join-Path $engine 'infverif.dll') $dst -Force
+              Copy-Item (Join-Path $engine 'infverifhlk.dll') $dst -Force
+            }
           }
-          if (-not (Test-Path (Join-Path $targets[0] 'InfVerif.dll'))) {
-            throw 'x86 InfVerif.dll workaround copy failed'
+          if (-not (Test-Path (Join-Path $verX86 'stampinf.exe')) -or -not (Test-Path (Join-Path $verX86 'InfVerif.dll'))) {
+            throw 'x86 stampinf/InfVerif workaround copy failed'
           }
+          # Bare-name tool resolution (stampinf.exe et al.) for all
+          # subsequent steps, including msbuild.
+          Add-Content $env:GITHUB_PATH $x64
+          Add-Content $env:GITHUB_PATH $verX86
 
       - name: Add MSBuild to PATH
         if: steps.gate.outputs.build == 'true'
         uses: microsoft/setup-msbuild@v2
 
+      - name: Prefer the 64-bit MSBuild node
+        if: steps.gate.outputs.build == 'true'
+        # The InfVerif build task P/Invokes the InfVerif engine inside the
+        # MSBuild node process. The pinned NuGet kit ships the engine only
+        # as x64 (no x86 build exists in any 26100 kit), and the x64 DLL
+        # cannot load into the 32-bit node that setup-msbuild puts on PATH
+        # (run 47111576130: "Incorrect format", HRESULT 0x8007000B). Put
+        # the VS amd64 MSBuild dir at the FRONT of PATH (GITHUB_PATH
+        # additions are prepended) so `msbuild` resolves to the 64-bit
+        # exe and the x64 engine loads natively. INF verification still
+        # runs, unmodified, against the pinned kit's engine.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild64 = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild64) { throw 'amd64 MSBuild.exe not found via vswhere' }
+          Write-Host "amd64 MSBuild: $msbuild64"
+          Add-Content $env:GITHUB_PATH (Split-Path $msbuild64)
+
       - name: Build the minifilter (compile-only, unsigned)
         if: steps.gate.outputs.build == 'true'
-        run: msbuild soryn\driver\sorynfs\sorynfs.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=WindowsKernelModeDriver10.0 /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /m
+        shell: pwsh
+        # The WDK/SDK NuGet kits define WDKContentRoot/WindowsSdkDir/WDK_NuGet
+        # but NEVER define WDKBinRoot, WDKBinRoot_x64/x86, or
+        # WindowsSDKVersionedBinRoot — the properties
+        # WindowsDriver.Common.targets resolves stampinf/Inf2Cat/wmimofck from
+        # (StampInf task -> ToolPath="$(InfToolPath)"; the WDK_NuGet branch
+        # derives InfToolPath from $(WDKBinRoot)\x64\, where stampinf.exe
+        # ships in the kit). They MUST be passed as GLOBAL properties:
+        # file-level definitions in Directory.Build.props (0708cff) were
+        # still re-derived by later-imported toolset props and the build
+        # failed with TRK0005 again (run 47107040660). Global /p: properties
+        # cannot be overridden by any import. Versions must match
+        # soryn/driver/packages.config.
+        run: |
+          $wdkBin = "$PWD\soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0"
+          $sdkBin = "$PWD\soryn\driver\packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\c\bin\10.0.26100.0"
+          if (-not (Test-Path "$wdkBin\x64\stampinf.exe")) { throw "pinned WDK kit not restored at $wdkBin" }
+          msbuild soryn\driver\sorynfs\sorynfs.vcxproj `
+            /p:Configuration=Release /p:Platform=x64 `
+            /p:PlatformToolset=WindowsKernelModeDriver10.0 `
+            /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 `
+            "/p:WDKBinRoot=$wdkBin" `
+            "/p:WDKBinRoot_x64=$wdkBin\x64" `
+            "/p:WDKBinRoot_x86=$wdkBin\x86" `
+            "/p:WindowsSDKVersionedBinRoot=$sdkBin" `
+            /m
 
       - name: Upload the driver artifact
         if: steps.gate.outputs.build == 'true'

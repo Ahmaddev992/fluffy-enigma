@@ -79,6 +79,20 @@
     </ClCompile>
   </ItemDefinitionGroup>
 
+  <!--
+    The pinned NuGet WDK (10.0.26100.6584) links ntoskrnl/hal/wmilib by
+    default (WindowsDriver.KernelMode.Wdm.props) but NOT the filter-
+    manager library — a minifilter must name fltMgr.lib itself. Without
+    it every Flt* import fails LNK2019 at link time (run 47116423175).
+    It lives beside ntoskrnl.lib in the pinned kit's km\x64 folder,
+    which is already on LibraryPath, so no extra path is needed.
+  -->
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>$(DDK_LIB_PATH)fltMgr.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
   <ItemGroup>
     <ClCompile Include="sorynfs.c" />
     <ClCompile Include="sorynfs_queue.c" />
@@ -86,6 +100,17 @@
 
   <ItemGroup>
     <Inf Include="sorynfs.inf" />
+  </ItemGroup>
+
+  <!--
+    Stage the driver binary into the package directory. The pinned
+    kit's GetPackageFiles only auto-packages @(Inf); the WDK project
+    template adds the built target explicitly. Without this, Inf2Cat's
+    signability test fails with 22.9.1 "sorynfs.sys ... is missing"
+    (run 47117711991) because the .sys never reaches $(PackageDir).
+  -->
+  <ItemGroup>
+    <FilesToPackage Include="$(TargetPath)" />
   </ItemGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
