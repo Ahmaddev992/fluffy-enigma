@@ -4776,6 +4776,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "iced",
+ "image",
  "pollster",
  "serde_json",
  "soryn-ai",

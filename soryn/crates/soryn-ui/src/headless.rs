@@ -3,6 +3,7 @@
 //! This is what the smoke-run exercises — backend bridge, view-models, and
 //! the scene frame loop — under software rendering or with no GPU at all.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -27,6 +28,9 @@ pub struct SessionSummary {
     pub strip: PlanStrip,
     pub scene_frames: usize,
     pub scene_frames_rendered: bool,
+    /// When `--screenshot` was passed: the PNG path written by the scene
+    /// readback (set even when rendering was skipped — see `run_session`).
+    pub screenshot: Option<PathBuf>,
     /// Stage-1 integration: the three native kernels, executed end to end
     /// through plan/execute across the C ABI — dot product consumed
     /// zero-copy from a shm ring (the D4-adopted transport), hash and
@@ -38,7 +42,16 @@ pub struct SessionSummary {
 
 /// Drive one scripted session: catalog → search → chat → intent, with the
 /// scene loop ticking alongside. Returns the summary or a typed failure.
-pub async fn run_session(particles: usize, scene_frames: usize) -> Result<SessionSummary, String> {
+///
+/// `screenshot`: when `Some(path)`, the scene thread writes the final
+/// rendered frame to that path (debug `--screenshot` support). The file is
+/// only produced when a render adapter exists; without one the loop still
+/// runs to completion and `scene_frames_rendered` stays `false`.
+pub async fn run_session(
+    particles: usize,
+    scene_frames: usize,
+    screenshot: Option<PathBuf>,
+) -> Result<SessionSummary, String> {
     // A small seeded corpus, so the scripted loop exercises the real
     // soryn-ai search rather than an empty index.
     let search_service = Arc::new(soryn_ai::SearchService::new());
@@ -74,17 +87,28 @@ pub async fn run_session(particles: usize, scene_frames: usize) -> Result<Sessio
 
     // The scene loop blocks on `Instant` pacing — keep it off the async
     // runtime's threads.
-    let scene_handle = tokio::task::spawn_blocking(move || {
-        let renderer = crate::scene::SceneRenderer::try_new(320, 180);
-        let mut scene_loop = SceneLoop::new(
-            AuroraScene::new(particles, 42, MotionPolicy::Animated),
-            renderer,
-        );
-        let rendered = scene_loop.renderer().is_some();
-        scene_loop
-            .run(scene_frames)
-            .map_err(|error| error.to_string())?;
-        Ok::<bool, String>(rendered)
+    let scene_handle = tokio::task::spawn_blocking({
+        let screenshot = screenshot.clone();
+        move || {
+            let renderer = crate::scene::SceneRenderer::try_new(320, 180);
+            let mut scene_loop = SceneLoop::new(
+                AuroraScene::new(particles, 42, MotionPolicy::Animated),
+                renderer,
+            );
+            let rendered = scene_loop.renderer().is_some();
+            scene_loop
+                .run(scene_frames)
+                .map_err(|error| error.to_string())?;
+            if let (Some(path), Some(renderer), true) =
+                (&screenshot, scene_loop.renderer(), rendered)
+            {
+                let params = scene_loop.scene().params();
+                renderer
+                    .capture_png(&params, Path::new(path))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok::<bool, String>(rendered)
+        }
     });
 
     let catalog = backend
@@ -164,6 +188,7 @@ pub async fn run_session(particles: usize, scene_frames: usize) -> Result<Sessio
         strip,
         scene_frames,
         scene_frames_rendered,
+        screenshot,
         kernel_dot: kernel_dot["dot"].as_f64().unwrap_or(f64::NAN),
         kernel_hash: kernel_hash["hash"].as_u64().unwrap_or(u64::MAX),
         kernel_tokens: kernel_tokens["count"].as_u64().unwrap_or(0) as usize,
@@ -217,7 +242,7 @@ mod tests {
 
     #[tokio::test]
     async fn headless_session_completes_end_to_end() {
-        let summary = run_session(16, 3).await.unwrap();
+        let summary = run_session(16, 3, None).await.unwrap();
         // Stage-1 registry plus stage-2 (D5/D6): search from soryn-ai,
         // kernels from soryn-native, the model-backed transcribe/vision
         // capabilities behind their unavailable stubs (no model directory
@@ -257,6 +282,7 @@ mod tests {
         );
         // Frames always ticked; rendering depends on adapter availability.
         assert_eq!(summary.scene_frames, 3);
+        assert!(summary.screenshot.is_none());
 
         // Stage-1 integration: the kernel results from the session match
         // the direct kernel calls on the same inputs — the full path
@@ -272,5 +298,31 @@ mod tests {
         );
         assert_eq!(summary.kernel_hash, soryn_native::chunk_hash64(scan_text));
         assert_eq!(summary.kernel_tokens, 8);
+    }
+
+    /// OD-5 D2 smoke: `--screenshot` produces a file that parses as a PNG.
+    /// Lavapipe-gated — the PNG assertion is skipped when no render
+    /// adapter is available (no capture is possible without one), so a
+    /// CI box without a Vulkan ICD still passes.
+    #[tokio::test]
+    async fn screenshot_writes_png_when_adapter_available() {
+        let dir =
+            std::env::temp_dir().join(format!("soryn-screenshot-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot_path = dir.join("scene.png");
+
+        let summary = run_session(16, 3, Some(shot_path.clone())).await.unwrap();
+        assert_eq!(summary.screenshot.as_deref(), Some(shot_path.as_path()));
+
+        if summary.scene_frames_rendered {
+            let bytes = std::fs::read(&shot_path).unwrap();
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .expect("screenshot should parse as a PNG");
+        } else {
+            eprintln!("skipping PNG parse: no render adapter available");
+        }
+
+        let _ = std::fs::remove_file(&shot_path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

@@ -19,6 +19,10 @@ use super::shaders;
 pub enum SceneError {
     #[error("scene target is not renderable")]
     NoTarget,
+    #[error("frame readback failed")]
+    ReadbackLost,
+    #[error("PNG encode/write failed")]
+    EncodeFailed,
 }
 
 /// 16-byte uniform block for the gradient phase (wgpu uniform alignment).
@@ -245,7 +249,9 @@ impl SceneRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Bgra8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // COPY_SRC: the debug --screenshot path reads the finished
+            // frame back into a staging buffer (headless.rs).
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -297,6 +303,170 @@ impl SceneRenderer {
     /// Target size, for status lines and tests.
     pub fn target_size(&self) -> (u32, u32) {
         self.target_size
+    }
+
+    /// Read the last rendered frame back and PNG-encode it to `path`
+    /// (debug `--screenshot` support). Returns the RGBA pixel size of the
+    /// written image.
+    ///
+    /// `render()` submits but does not preserve the frame's texture, so
+    /// this re-renders the same params into a COPY_SRC target, copies it
+    /// into a MAP_READ staging buffer, maps, converts BGRA→RGBA (BGRA8
+    /// UNORM (SRGB)[^1] bytes reordered for the `image` crate), and writes
+    /// the PNG. Polling keeps the readback synchronous and simple: a
+    /// debug path on a bounded frame, not a hot loop.
+    ///
+    /// [^1]: sRGB is a transfer function, not a channel order — the byte
+    /// swap is channel order only.
+    pub fn capture_png(
+        &self,
+        params: &AuroraParams,
+        path: &std::path::Path,
+    ) -> Result<(u32, u32), SceneError> {
+        use wgpu::MapMode;
+
+        let (width, height) = self.target_size;
+        if width == 0 || height == 0 {
+            return Err(SceneError::NoTarget);
+        }
+
+        // Re-render into a fresh COPY_SRC target so the bytes on disk are
+        // the frame this params would produce (render() drops its target).
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("soryn-scene-capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Same draw as render(): phase uniform, particle upload, gradient
+        // then particles, same clear color.
+        let phase = PhaseUniforms {
+            phase: params.phase,
+            _padding: [0.0; 3],
+        };
+        self.queue
+            .write_buffer(&self.phase_buffer, 0, bytemuck::bytes_of(&phase));
+
+        let positions: Vec<f32> = params
+            .particle_positions
+            .iter()
+            .take(PARTICLE_CAPACITY)
+            .flat_map(|p| p.iter().copied())
+            .collect();
+        self.queue
+            .write_buffer(&self.particle_buffer, 0, bytemuck::cast_slice(&positions));
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("soryn-scene-capture-encoder"),
+            });
+
+        let particle_count = positions.len() / 2;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("soryn-scene-capture-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.02,
+                            g: 0.03,
+                            b: 0.07,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            pass.set_pipeline(&self.gradient_pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+
+            pass.set_pipeline(&self.particle_pipeline);
+            if particle_count > 0 {
+                pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                pass.draw(0..particle_count as u32, 0..1);
+            }
+        }
+
+        // Rows pad to wgpu::COPY_BYTES_PER_ROW_ALIGNMENT (256).
+        let bytes_per_pixel = 4usize;
+        let unpadded_bytes_per_row = (width as usize) * bytes_per_pixel;
+        let padding = (256 - (unpadded_bytes_per_row % 256)) % 256;
+        let bytes_per_row = unpadded_bytes_per_row + padding;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("soryn-scene-capture-staging"),
+            size: (bytes_per_row * height as usize) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.queue.submit(Some(encoder.finish()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(MapMode::Read, move |result| {
+            tx.send(result)
+                .expect("map_async callback receiver dropped");
+        });
+        // Wait until the map callback has fired and the copy landed.
+        self.device.poll(wgpu::Maintain::Wait);
+
+        rx.recv()
+            .map_err(|_| SceneError::ReadbackLost)?
+            .map_err(|_| SceneError::ReadbackLost)?;
+
+        // Strip row padding, reorder BGRA→RGBA, PNG-encode.
+        let padded = staging.slice(..).get_mapped_range();
+        let mut rgba = Vec::with_capacity(unpadded_bytes_per_row * height as usize);
+        for row in 0..height as usize {
+            let row_start = row * bytes_per_row;
+            let row_bytes = &padded[row_start..row_start + unpadded_bytes_per_row];
+            for bgra in row_bytes.chunks_exact(4) {
+                rgba.push(bgra[2]);
+                rgba.push(bgra[1]);
+                rgba.push(bgra[0]);
+                rgba.push(bgra[3]);
+            }
+        }
+        drop(padded);
+        staging.unmap();
+
+        image::save_buffer(path, &rgba, width, height, image::ColorType::Rgba8)
+            .map_err(|_| SceneError::EncodeFailed)?;
+
+        Ok((width, height))
     }
 }
 
