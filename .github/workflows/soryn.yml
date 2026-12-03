@@ -269,40 +269,64 @@ jobs:
       - name: Wire the pinned WDK tools (PATH + x86 InfVerif engine)
         if: steps.gate.outputs.build == 'true'
         # WORKAROUND — explicit, and INF verification still runs (this is
-        # NOT SkipPackageVerification): the WindowsKernelModeDriver
-        # toolset invokes WDK tools by bare name ("stampinf.exe ...",
-        # TRK0005 in run 47104374802) and probes the INF-verification
-        # engine at <WDKBinRoot>\x86\InfVerif.dll, but the NuGet kit has
-        # no PATH integration and ships no x86 InfVerif.dll (the runner
-        # image used to paper over both and no longer does — the
-        # "Unable to load DLL 'x86\InfVerif.dll'" drift failure, run
-        # 47098741712). Put the pinned kit's own bin dirs on PATH for the
-        # msbuild step (bare stampinf.exe then resolves to the pinned
-        # kit's x64 tool), and copy its x64 InfVerif engine (and HLK
-        # sibling) into the x86 paths the toolset probes — inside the
-        # pinned package only, never the machine install — so INF
-        # verification executes unmodified against a kit we control.
+        # NOT SkipPackageVerification): the runner's WDK VS extension drives
+        # the MSI-era flat toolset, whose Otherwise branch resolves every
+        # WDK tool from WDKBinRoot_x86 — but the NuGet kit ships
+        # stampinf.exe/wmimofck.exe ONLY under x64 (its x86 dir holds just
+        # Inf2Cat/aitstatic), and the drift removed the x86 InfVerif engine
+        # the InfVerif task probes at <WDKContentRoot>build\bin\x86
+        # ("Unable to load DLL 'x86\InfVerif.dll'", run 47098741712; and
+        # "TRK0005: Failed to locate stampinf.exe", runs 47105109472 and
+        # 47108378827). Copy the pinned kit's x64 tools (x64 exes run fine
+        # on the x64 runner) into every x86 probe root: the kit's versioned
+        # and flat bin dirs, and the machine kit's build\\bin\\x86 when it
+        # exists. This mirrors the kit layout onto the layout the toolset
+        # actually probes — nothing is skipped and no machine install is
+        # modified beyond adding the missing engine files.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c'
+          $x64 = Join-Path $pkg 'bin\10.0.26100.0\x64'
+          if (-not (Test-Path (Join-Path $x64 'stampinf.exe'))) { throw "pinned WDK kit not restored at $x64" }
+
+          # 1) stampinf.exe et al. into the kit's versioned x86 dir — the
+          #    dir WDKBinRoot_x86 points at (MSBuild global /p: in the build
+          #    step), which the Otherwise branch of every targets variant
+          #    uses as the tool lookup dir. Copy the whole x64 set so the
+          #    tools' runtime DLLs (ucrtbase, api-ms-win-*, DbgHelp) come
+          #    along; Inf2Cat.exe already ships in x86 and is untouched
+          #    (no name collisions with the x64 set).
+          $verX86 = Join-Path $pkg 'bin\10.0.26100.0\x86'
+          New-Item -ItemType Directory -Force -Path $verX86 | Out-Null
+          Copy-Item (Join-Path $x64 '*') $verX86 -Force
+
+          # 2) the InfVerif engine into every x86 root the task assembly
+          #    may probe: the kit's versioned bin, the kit's flat bin
+          #    (what <WDKContentRoot>build\\bin resolves to when the
+          #    extension's flat targets drive the build), and the machine
+          #    kit's flat bin (what it resolves to when the pkg props are
+          #    not imported, e.g. local builds).
           $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
-          $targets = @(
-            (Join-Path $pkg 'bin\10.0.26100.0\x86'),
-            (Join-Path $pkg 'build\10.0.26100.0\bin\x86')
+          $engineTargets = @(
+            (Join-Path $pkg 'build\10.0.26100.0\bin\x86'),
+            (Join-Path $pkg 'build\bin\x86'),
+            'C:\Program Files (x86)\Windows Kits\10\build\bin\x86'
           )
-          foreach ($dst in $targets) {
-            New-Item -ItemType Directory -Force -Path $dst | Out-Null
-            Copy-Item (Join-Path $engine 'infverif.dll') $dst -Force
-            Copy-Item (Join-Path $engine 'infverifhlk.dll') $dst -Force
+          foreach ($dst in $engineTargets) {
+            if (Test-Path (Split-Path $dst)) {
+              New-Item -ItemType Directory -Force -Path $dst | Out-Null
+              Copy-Item (Join-Path $engine 'infverif.dll') $dst -Force
+              Copy-Item (Join-Path $engine 'infverifhlk.dll') $dst -Force
+            }
           }
-          if (-not (Test-Path (Join-Path $targets[0] 'InfVerif.dll'))) {
-            throw 'x86 InfVerif.dll workaround copy failed'
+          if (-not (Test-Path (Join-Path $verX86 'stampinf.exe')) -or -not (Test-Path (Join-Path $verX86 'InfVerif.dll'))) {
+            throw 'x86 stampinf/InfVerif workaround copy failed'
           }
           # Bare-name tool resolution (stampinf.exe et al.) for all
           # subsequent steps, including msbuild.
-          Add-Content $env:GITHUB_PATH (Join-Path $pkg 'bin\10.0.26100.0\x64')
-          Add-Content $env:GITHUB_PATH (Join-Path $pkg 'bin\10.0.26100.0\x86')
+          Add-Content $env:GITHUB_PATH $x64
+          Add-Content $env:GITHUB_PATH $verX86
 
       - name: Add MSBuild to PATH
         if: steps.gate.outputs.build == 'true'
