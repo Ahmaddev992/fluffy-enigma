@@ -289,6 +289,8 @@ jobs:
           $pkg = 'soryn\driver\packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c'
           $x64 = Join-Path $pkg 'bin\10.0.26100.0\x64'
           if (-not (Test-Path (Join-Path $x64 'stampinf.exe'))) { throw "pinned WDK kit not restored at $x64" }
+          $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
+          if (-not (Test-Path (Join-Path $engine 'infverif.dll'))) { throw "InfVerif engine missing in pinned kit at $engine" }
 
           # 1) stampinf.exe et al. into the kit's versioned x86 dir — the
           #    dir WDKBinRoot_x86 points at (MSBuild global /p: in the build
@@ -300,6 +302,11 @@ jobs:
           $verX86 = Join-Path $pkg 'bin\10.0.26100.0\x86'
           New-Item -ItemType Directory -Force -Path $verX86 | Out-Null
           Copy-Item (Join-Path $x64 '*') $verX86 -Force
+          # The InfVerif engine is NOT in the kit's x64 bin dir (it lives in
+          # build\10.0.26100.0\bin\x64), so copy it into the versioned x86
+          # dir separately — the toolset probes WDKBinRoot_x86 for it too.
+          Copy-Item (Join-Path $engine 'infverif.dll') $verX86 -Force
+          Copy-Item (Join-Path $engine 'infverifhlk.dll') $verX86 -Force
 
           # 2) the InfVerif engine into every x86 root the task assembly
           #    may probe: the kit's versioned bin, the kit's flat bin
@@ -307,7 +314,6 @@ jobs:
           #    extension's flat targets drive the build), and the machine
           #    kit's flat bin (what it resolves to when the pkg props are
           #    not imported, e.g. local builds).
-          $engine = Join-Path $pkg 'build\10.0.26100.0\bin\x64'
           $engineTargets = @(
             (Join-Path $pkg 'build\10.0.26100.0\bin\x86'),
             (Join-Path $pkg 'build\bin\x86'),
